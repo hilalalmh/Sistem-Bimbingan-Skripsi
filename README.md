@@ -1,4 +1,4 @@
-# SiBing — Sistem Informasi Bimbingan Skripsi berbasis Web dengan Integrasi AI
+# Sistem Informasi Bimbingan Skripsi berbasis Web dengan Integrasi AI
 
 Aplikasi web untuk menghubungkan **mahasiswa** dan **dosen pembimbing** secara terstruktur dan terdokumentasi, dilengkapi **analisis naskah otomatis (AI)** yang mengecek ejaan/grammar, struktur bab, format penulisan, serta konsistensi sitasi & daftar pustaka — sebelum mahasiswa bimbingan dengan dosen.
 
