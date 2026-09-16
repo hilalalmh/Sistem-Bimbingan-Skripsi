@@ -12,8 +12,9 @@ const authRoutes = require('./routes/auth');
 const skripsiRoutes = require('./routes/skripsi');
 const bimbinganRoutes = require('./routes/bimbingan');
 const adminRoutes = require('./routes/admin');
-const { requireAuth } = require('./middleware/auth');
+const { requireAuth, authenticate } = require('./middleware/auth');
 const { ah } = require('./middleware/async');
+const { subscribe, unsubscribe } = require('./services/notifier');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -71,6 +72,22 @@ app.use('/api/auth', authRoutes);
 app.use('/api/skripsi', skripsiRoutes);
 app.use('/api/bimbingan', bimbinganRoutes);
 app.use('/api/admin', adminRoutes);
+
+// Notifikasi real-time via SSE (EventSource memakai token pada query string)
+app.get('/api/notifications/stream', (req, res) => {
+  authenticate(req, { allowQueryToken: true }).then((ok) => {
+    if (!ok) return res.status(401).end();
+    const userId = req.user.id;
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders();
+    res.write('retry: 5000\n: connected\n\n');
+    subscribe(userId, res);
+    req.on('close', () => unsubscribe(userId, res));
+  }).catch(() => res.status(401).end());
+});
 
 // Static frontend
 app.use(express.static(path.join(__dirname, 'public')));

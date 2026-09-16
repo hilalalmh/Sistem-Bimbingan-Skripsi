@@ -5,13 +5,11 @@ const { getRow, getRows, runSql } = require('../config/db');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { ah } = require('../middleware/async');
 const { upload, uploadLimiter, validateFileContent, safeFilePath, uploadDir } = require('../middleware/upload');
-const { extractText } = require('../services/documentParser');
-const { analyzeDocument } = require('../services/aiAnalyzer');
+const { serializeAnalysis, enqueueAnalysis } = require('../services/analysisQueue');
 
 const router = express.Router();
 
 const ALLOWED_TYPES = ['proposal', 'naskah', 'revisi'];
-const ANALYSIS_UPDATE_KEYS = new Set(['provider', 'status', 'overall', 'grammar', 'structure', 'format', 'summary', 'report_json', 'error', 'analyzed_at']);
 
 // Batas analisis AI per user (memanggil API eksternal berbiaya) — 6/jam/user, reset in-memory
 const ANALYSIS_PER_HOUR = 6;
@@ -25,23 +23,6 @@ function checkAnalysisLimit(userId) {
   }
   r.count += 1;
   return r.count <= ANALYSIS_PER_HOUR;
-}
-
-async function loadConfig() {
-  const rows = await getRows('SELECT `key`, value FROM system_config');
-  return Object.fromEntries(rows.map((r) => [r.key, r.value]));
-}
-
-function serializeAnalysis(row) {
-  if (!row) return null;
-  let report = null;
-  try { report = row.report_json ? JSON.parse(row.report_json) : null; } catch { report = null; }
-  return {
-    id: row.id, file_id: row.file_id, skripsi_id: row.skripsi_id, provider: row.provider,
-    status: row.status, overall: row.overall, grammar: row.grammar, structure: row.structure,
-    format: row.format, references: row.references, summary: row.summary, report,
-    created_at: row.created_at, analyzed_at: row.analyzed_at, error: row.error,
-  };
 }
 
 async function getSkripsiForUser(id, user) {
@@ -195,7 +176,7 @@ router.get('/files/:fileId/download', requireAuth, ah(async (req, res) => {
   res.download(p, file.original_name.replace(/[^a-zA-Z0-9._\-\s]/g, '_'));
 }));
 
-// Jalankan analisis AI
+// Jalankan analisis AI (asinkron): balasan 202 langsung, pekerjaan dijalankan via antrean
 router.post('/:id/analyze', requireAuth, canAccessSkripsi, ah(async (req, res) => {
   if (!checkAnalysisLimit(req.user.id)) {
     return res.status(429).json({ error: 'Batas analisis AI tercapai (maks. 6 per jam). Coba lagi nanti.' });
@@ -211,58 +192,36 @@ router.post('/:id/analyze', requireAuth, canAccessSkripsi, ah(async (req, res) =
   }
   if (!file) return res.status(400).json({ error: 'Tidak ada berkas naskah untuk dianalisis' });
 
-  const config = await loadConfig();
   const analysisInfo = await runSql(`
     INSERT INTO analyses (file_id, skripsi_id, provider, status) VALUES (?, ?, 'offline', 'processing')
   `, [file.id, skripsi.id]);
   const analysisId = analysisInfo.insertId;
 
-  try {
-    const filePath = safeFilePath(file.filename);
-    if (!filePath) return res.status(403).json({ error: 'Path berkas tidak valid' });
-    validateFileContent(filePath, file.original_name);
-    const { text, meta } = await extractText(filePath);
-    const aiConfig = {
-      openaiEnabled: config.openai_enabled,
-      openaiApiKey: config.openai_api_key,
-      openaiModel: config.openai_model,
-      openaiBaseUrl: config.openai_base_url,
-      geminiEnabled: config.gemini_enabled,
-      geminiApiKey: config.gemini_api_key,
-      geminiModel: config.gemini_model,
-      languagetoolEnabled: config.languagetool_enabled,
-      languagetoolApiUrl: config.languagetool_api_url,
-      languagetoolApiKey: config.languagetool_api_key,
-    };
-    const report = await analyzeDocument({ text, meta, filename: file.original_name, config: aiConfig });
-    await runSql(`
-      UPDATE analyses SET provider=?, status='selesai', overall=?, grammar=?, structure=?, format=?,
-        \`references\`=?, summary=?, report_json=?, analyzed_at=NOW()
-      WHERE id=?
-    `, [report.provider, report.scores.overall, report.scores.grammar, report.scores.structure,
-      report.scores.format, report.scores.references, report.summary, JSON.stringify(report), analysisId]);
-    await runSql("UPDATE skripsi SET updated_at = NOW() WHERE id = ?", [skripsi.id]);
-    res.json({ data: serializeAnalysis(await getRow('SELECT * FROM analyses WHERE id = ?', [analysisId])) });
-  } catch (e) {
-    await updateAnalysis(analysisId, { status: 'gagal', error: e.message });
-    res.status(422).json({ error: 'Analisis gagal. Pastikan berkas valid dan coba lagi.' });
-  }
+  enqueueAnalysis(analysisId);
+
+  res.status(202).json({
+    data: serializeAnalysis(await getRow('SELECT * FROM analyses WHERE id = ?', [analysisId])),
+    message: 'Analisis dijalankan di latar belakang. Status akan diperbarui otomatis.',
+  });
 }));
 
-async function updateAnalysis(id, fields) {
-  const entries = Object.entries(fields).filter(([k]) => ANALYSIS_UPDATE_KEYS.has(k));
-  if (!entries.length) return;
-  const sets = entries.map(([k]) => `${k} = ?`).join(', ');
-  await runSql(`UPDATE analyses SET ${sets} WHERE id = ?`, [...entries.map(([, v]) => v), id]);
-}
-
-// Ambil hasil analisis
+// Ambil hasil analisis (disertai info skripsi untuk laporan cetak)
 router.get('/analyses/:id', requireAuth, ah(async (req, res) => {
   const row = await getRow('SELECT * FROM analyses WHERE id = ?', [+req.params.id]);
   if (!row) return res.status(404).json({ error: 'Hasil analisis tidak ditemukan' });
   const skripsi = await getSkripsiForUser(row.skripsi_id, req.user);
   if (!skripsi) return res.status(403).json({ error: 'Tidak berhak mengakses hasil analisis ini' });
-  res.json({ data: serializeAnalysis(row) });
+  const topik = skripsi.topik_id ? await getRow('SELECT nama FROM topik WHERE id = ?', [skripsi.topik_id]) : null;
+  const file = row.file_id ? await getRow('SELECT original_name, version, file_type FROM files WHERE id = ?', [row.file_id]) : null;
+  res.json({
+    data: serializeAnalysis(row),
+    skripsi: {
+      id: skripsi.id, judul: skripsi.judul, status: skripsi.status,
+      mahasiswa_name: skripsi.mahasiswa_name, nim: skripsi.nim,
+      prodi: skripsi.prodi, topik: (topik && topik.nama) || null,
+      file: file ? { original_name: file.original_name, version: file.version, file_type: file.file_type } : null,
+    },
+  });
 }));
 
 module.exports = router;

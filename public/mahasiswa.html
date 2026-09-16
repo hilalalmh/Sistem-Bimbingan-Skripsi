@@ -198,7 +198,9 @@
       };
 
       // Detail skripsi (di bawah list)
+      let activeSkripsiId = null;
       U.selectSkripsi = async function (id) {
+        activeSkripsiId = id;
         const box = document.getElementById('skripsiDetail');
         box.innerHTML = `<div class="text-center py-10 text-sm text-gray-500"><div class="inline-block w-8 h-8 border-4 border-indigo-600 border-t-transparent rounded-full animate-spin"></div></div>`;
         try {
@@ -229,7 +231,10 @@
                 <span class="text-sm font-semibold text-gray-900">Analisis ${a.version} · ${A.esc(a.report?.filename || '—')}</span>
                 <span class="ml-2 text-xs text-gray-400">${a.status === 'selesai' ? A.fmtDate(a.analyzed_at) : a.status}</span>
               </div>
-              <span class="text-xl font-extrabold ${A.scoreColor(a.overall)}">${a.overall ?? '—'}</span>
+              <div class="flex items-center gap-2">
+                ${a.status === 'selesai' ? `<a href="/report.html?analysis=${a.id}" target="_blank" class="text-xs font-semibold bg-violet-600 text-white rounded-lg px-3 py-1.5 hover:bg-violet-700 cursor-pointer">Cetak</a>` : ''}
+                <span class="text-xl font-extrabold ${A.scoreColor(a.overall)}">${a.overall ?? '—'}</span>
+              </div>
             </div>
             ${a.status !== 'selesai' ? `<p class="text-xs ${a.status === 'gagal' ? 'text-red-600' : 'text-gray-400'}">${A.esc(a.error || 'Sedang diproses...')}</p>` : `
             <details>
@@ -337,17 +342,40 @@
         });
       };
 
-      // Analisis
+      // Analisis (asinkron: submit dulu, lalu polling status)
+      let pollAnalysisSeq = 0;
+      async function pollAnalysis(aid) {
+        const seq = ++pollAnalysisSeq;
+        let attempts = 0;
+        (async function tick() {
+          if (seq !== pollAnalysisSeq) return;
+          if (attempts >= 200) return; // ~10 menit, cukup utk antrean
+          attempts++;
+          if (document.hidden || attempts % 3 !== 0) { setTimeout(tick, 3000); return; }
+          try {
+            const r = await A.api('/skripsi/analyses/' + aid);
+            const a = r.data;
+            if (a.status === 'selesai' || a.status === 'gagal') {
+              U.toast(a.status === 'selesai' ? `Analisis selesai — skor ${a.overall}.` : 'Analisis gagal. Coba lagi.', a.status === 'selesai' ? 'success' : 'error');
+              await loadSkripsi();
+              if (activeSkripsiId) U.selectSkripsi(activeSkripsiId);
+              return;
+            }
+          } catch (e) {}
+          setTimeout(tick, 3000);
+        })();
+      }
       U.analyzeFile = async function (skripsiId, fileId) {
-        if (!await U.confirmDialog({ title: 'Jalankan Analisis AI?', message: 'Sistem akan membaca seluruh isi dokumen dan menghasilkan laporan checklist. Bisa memakan waktu beberapa detik.', okText: 'Analisis', danger: false })) return;
-        const stop = U.spinner('Menganalisis naskah...');
+        if (!await U.confirmDialog({ title: 'Jalankan Analisis AI?', message: 'Sistem akan membaca seluruh isi dokumen dan menghasilkan laporan checklist. Analisis berjalan di latar belakang, Anda tetap bisa berpindah halaman.', okText: 'Analisis', danger: false })) return;
+        const stop = U.spinner('Menjalankan analisis...');
         try {
           const r = await A.api(`/skripsi/${skripsiId}/analyze`, { method: 'POST', body: { file_id: fileId } });
-          const score = r.data.overall;
+          const aid = r.data.id;
           stop();
-          U.toast(`Analisis selesai — skor ${score}. Lihat checklist pada riwayat analisis.`, 'success');
+          U.toast('Analisis sedang diproses. Anda akan diberi tahu saat selesai.', 'success');
           await loadSkripsi();
           U.selectSkripsi(skripsiId);
+          pollAnalysis(aid);
         } catch (err) {
           stop();
           U.toast(err.message, 'error');
@@ -563,6 +591,18 @@
       await loadOptions();
       await Promise.all([loadSkripsi(), loadBimbingan()]);
       render(active);
+      U.startSse(async (ev) => {
+        const tab = (location.hash || '#dashboard').replace('#', '');
+        if (ev.event === 'analisis') {
+          U.toast(ev.message || 'Hasil analisis AI selesai.', 'success');
+          await loadSkripsi();
+          if (activeSkripsiId) U.selectSkripsi(activeSkripsiId);
+          else if (tab !== 'bimbingan' && !U.isTyping()) render(tab);
+        } else if (ev.event === 'bimbingan' || ev.event === 'penugasan') {
+          await Promise.all([loadSkripsi(), loadBimbingan()]);
+          if (tab === 'bimbingan' && currentChatId === null && !U.isTyping()) render('bimbingan');
+        }
+      });
       window.addEventListener('focus', async () => {
         if (currentChatId) return;
         const tab = (location.hash || '#dashboard').replace('#', '');

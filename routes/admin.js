@@ -1,14 +1,18 @@
 const express = require('express');
+const fs = require('fs');
 const bcrypt = require('bcryptjs');
 const { getRow, getRows, runSql } = require('../config/db');
 const { requireRole, bumpTokenVersion } = require('../middleware/auth');
 const { ah } = require('../middleware/async');
+const { safeFilePath } = require('../middleware/upload');
+const { notify } = require('../services/notifier');
 
 const router = express.Router();
 router.use(requireRole('admin'));
 
 const ROLES = ['mahasiswa', 'dosen', 'admin'];
 const STATUSES = ['aktif', 'nonaktif'];
+const SKRIPSI_STATUSES = ['draft', 'dikirim', 'dalam_review', 'direvisi', 'disetujui', 'ditolak'];
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // Kunci rahasia hanya ditampilkan sebagai sudah-terpasang ('***')
 const SECRET_KEYS = new Set(['openai_api_key', 'languagetool_api_key', 'gemini_api_key']);
@@ -216,6 +220,64 @@ router.post('/tahun-akademik/:id/aktif', ah(async (req, res) => {
   res.json({ message: 'Tahun akademik diaktifkan' });
 }));
 
+// ---- Kelola skripsi (admin) ----
+router.put('/skripsi/:id', ah(async (req, res) => {
+  const s = await getRow('SELECT * FROM skripsi WHERE id = ?', [+req.params.id]);
+  if (!s) return res.status(404).json({ error: 'Skripsi tidak ditemukan' });
+  const { judul, topik_id, status } = req.body || {};
+  const fields = [];
+  const params = [];
+  if (judul !== undefined) {
+    if (!String(judul).trim()) return res.status(400).json({ error: 'Judul skripsi tidak boleh kosong' });
+    if (String(judul).length > 255) return res.status(400).json({ error: 'Judul terlalu panjang (maks. 255 karakter)' });
+    fields.push('judul = ?'); params.push(String(judul).trim());
+  }
+  if (topik_id !== undefined) {
+    if (topik_id !== '' && topik_id !== null) {
+      const t = await getRow('SELECT id FROM topik WHERE id = ?', [+topik_id]);
+      if (!t) return res.status(400).json({ error: 'Topik tidak ditemukan' });
+      fields.push('topik_id = ?'); params.push(+topik_id);
+    } else {
+      fields.push('topik_id = NULL');
+    }
+  }
+  if (status !== undefined) {
+    if (!SKRIPSI_STATUSES.includes(status)) return res.status(400).json({ error: 'Status tidak valid' });
+    fields.push('status = ?'); params.push(status);
+  }
+  if (!fields.length) return res.status(400).json({ error: 'Tidak ada data yang diubah' });
+  params.push(s.id);
+  await runSql(`UPDATE skripsi SET ${fields.join(', ')}, updated_at = NOW() WHERE id = ?`, params);
+  const updated = await getRow(`
+    SELECT s.*, u.name AS mahasiswa_name, u.nim_nip AS nim, t.nama AS topik
+    FROM skripsi s JOIN users u ON u.id = s.user_id LEFT JOIN topik t ON t.id = s.topik_id WHERE s.id = ?
+  `, [s.id]);
+  res.json({ data: updated });
+}));
+
+// Hapus skripsi beserta seluruh relasinya (FK tanpa ON DELETE CASCADE → bersihkan manual)
+router.delete('/skripsi/:id', ah(async (req, res) => {
+  const s = await getRow('SELECT * FROM skripsi WHERE id = ?', [+req.params.id]);
+  if (!s) return res.status(404).json({ error: 'Skripsi tidak ditemukan' });
+  const bimbinganIds = (await getRows('SELECT id FROM bimbingan WHERE skripsi_id = ?', [s.id])).map((b) => b.id);
+  const files = await getRows('SELECT id, filename FROM files WHERE skripsi_id = ?', [s.id]);
+  if (bimbinganIds.length) {
+    const ph = bimbinganIds.map(() => '?').join(', ');
+    await runSql(`DELETE FROM user_seen WHERE bimbingan_id IN (${ph})`, bimbinganIds);
+    await runSql(`DELETE FROM revisi WHERE bimbingan_id IN (${ph})`, bimbinganIds);
+    await runSql(`DELETE FROM bimbingan WHERE id IN (${ph})`, bimbinganIds);
+  }
+  await runSql('DELETE FROM analyses WHERE skripsi_id = ?', [s.id]);
+  await runSql('DELETE FROM files WHERE skripsi_id = ?', [s.id]);
+  await runSql('DELETE FROM pembimbing WHERE skripsi_id = ?', [s.id]);
+  await runSql('DELETE FROM skripsi WHERE id = ?', [s.id]);
+  for (const f of files) {
+    const p = safeFilePath(f.filename);
+    if (p) fs.unlink(p, () => {});
+  }
+  res.json({ message: 'Skripsi beserta seluruh berkas dan riwayatnya dihapus' });
+}));
+
 // ---- Penugasan pembimbing ----
 router.get('/pembimbing', ah(async (req, res) => {
   const rows = await getRows(`
@@ -239,11 +301,24 @@ router.post('/pembimbing', ah(async (req, res) => {
   const cnt = await getRow('SELECT COUNT(*) AS c FROM pembimbing WHERE skripsi_id = ?', [skripsi.id]);
   const defaultKe = (cnt.c || 0) + 1;
   const info = await runSql('INSERT INTO pembimbing (skripsi_id, dosen_id, ke) VALUES (?, ?, ?)', [skripsi.id, dosen.id, ke || defaultKe]);
+  notify('penugasan', skripsi.user_id, {
+    skripsi_id: skripsi.id, dosen_id: dosen.id,
+    message: 'Dosen ' + dosen.name + ' ditugaskan sebagai pembimbing skripsi Anda.',
+  });
   res.status(201).json({ data: await getRow('SELECT * FROM pembimbing WHERE id = ?', [info.insertId]) });
 }));
 
 router.delete('/pembimbing/:id', ah(async (req, res) => {
-  await runSql('DELETE FROM pembimbing WHERE id = ?', [+req.params.id]);
+  const p = await getRow('SELECT * FROM pembimbing WHERE id = ?', [+req.params.id]);
+  if (!p) return res.status(404).json({ error: 'Penugasan tidak ditemukan' });
+  await runSql('DELETE FROM pembimbing WHERE id = ?', [p.id]);
+  const skripsi = await getRow('SELECT id, user_id FROM skripsi WHERE id = ?', [p.skripsi_id]);
+  if (skripsi) {
+    notify('penugasan', skripsi.user_id, {
+      skripsi_id: skripsi.id,
+      message: 'Sebuah penugasan pembimbing pada skripsi Anda telah dihapus admin.',
+    });
+  }
   res.json({ message: 'Penugasan pembimbing dihapus' });
 }));
 

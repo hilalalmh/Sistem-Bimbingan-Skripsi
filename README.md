@@ -65,6 +65,15 @@ Akun mahasiswa `budi` sudah punya skripsi + dokumen contoh + hasil analisis AI, 
 config/db.js        koneksi MySQL + inisialisasi skema (idempoten)
 db/schema.sql       skema database (MySQL/InnoDB)
 db/seed.js          data awal + contoh dokumen .docx + analisis pertama
+docs/ERD.md         diagram Entity-Relationship (Mermaid)
+docs/use-case.md    use case diagram (Mahasiswa · Dosen · Admin)
+docs/activity.md    activity diagram (analisis AI & alur bimbingan)
+docs/sequence.md    sequence diagram (analisis AI & bimbingan/validasi)
+docs/class-diagram.md  class diagram (arsitektur & model data)
+docs/dfd.md         data flow diagram level 0 & 1
+docs/skripsi/       dokumentasi pendukung skripsi (kebutuhan FR/NFR, wireframe,
+                    alur penggunaan, pengujian black box & AI, kamus data,
+                    deployment, jadwal penelitian)
 middleware/auth.js  JWT (requireAuth, requireRole) + rate limiter
 routes/             auth · skripsi · bimbingan · admin
 services/

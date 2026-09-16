@@ -93,6 +93,27 @@ router.get('/me', requireAuth, ah(async (req, res) => {
   res.json({ user: publicUser(user) });
 }));
 
+// Ganti password sendiri (wajib verifikasi password lama)
+router.post('/ganti-password', requireAuth, ah(async (req, res) => {
+  const { password_lama, password_baru } = req.body || {};
+  if (!password_lama) return res.status(400).json({ error: 'Password lama wajib diisi' });
+  if (!password_baru || password_baru.length < 8) return res.status(400).json({ error: 'Password baru minimal 8 karakter' });
+  if (password_baru.length > 72) return res.status(400).json({ error: 'Password baru terlalu panjang (maks. 72 karakter)' });
+  if (password_lama === password_baru) return res.status(400).json({ error: 'Password baru harus berbeda dari password lama' });
+
+  const user = await getRow('SELECT * FROM users WHERE id = ?', [req.user.id]);
+  if (!user) return res.status(404).json({ error: 'Pengguna tidak ditemukan' });
+  if (user.status !== 'aktif') return res.status(403).json({ error: 'Akun Anda dinonaktifkan. Hubungi admin.' });
+  const ok = await bcrypt.compare(password_lama, user.password);
+  if (!ok) return res.status(400).json({ error: 'Password lama salah' });
+
+  const newHash = await bcrypt.hash(password_baru, 10);
+  await runSql('UPDATE users SET password = ? WHERE id = ?', [newHash, user.id]);
+  // Batalkan seluruh sesi (token lama langsung kedaluwarsa)
+  await bumpTokenVersion(user.id);
+  res.json({ message: 'Password berhasil diubah. Silakan masuk kembali dengan password baru.' });
+}));
+
 // ---------- Lupa / reset password ----------
 const RESET_TTL_HOURS = 2;
 const ALLOW_DEV_RESET_URL = process.env.ALLOW_DEV_RESET_URL === '1';

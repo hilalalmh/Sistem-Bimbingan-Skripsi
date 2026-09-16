@@ -7,10 +7,12 @@ function sign(payload, version = 0) {
   return jwt.sign({ ...payload, ver: version }, JWT_SECRET, { expiresIn: '7d', algorithm: 'HS256' });
 }
 
-async function authenticate(req) {
+async function authenticate(req, opts = {}) {
   if (req.user) return true;
   const header = req.headers.authorization || '';
-  const token = header.startsWith('Bearer ') ? header.slice(7) : null;
+  let token = header.startsWith('Bearer ') ? header.slice(7) : null;
+  // SSE (EventSource) tak bisa mengirim header → izinkan token lewat query, khusus bila diminta
+  if (!token && opts.allowQueryToken) token = req.query.token || null;
   if (!token) return false;
   try {
     const decoded = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
@@ -47,4 +49,4 @@ async function bumpTokenVersion(userId) {
   await runSql('UPDATE users SET token_version = token_version + 1 WHERE id = ?', [userId]);
 }
 
-module.exports = { sign, requireAuth, requireRole, bumpTokenVersion };
+module.exports = { sign, authenticate, requireAuth, requireRole, bumpTokenVersion };

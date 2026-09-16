@@ -128,6 +128,70 @@
     return () => wrap.remove();
   }
 
+  // Modal ganti password sendiri (dipanggil dari shell)
+  function openGantiPassword() {
+    const wrap = openModal({
+      title: 'Ubah Password',
+      body: `<form id="gantiPassForm" class="space-y-4">
+        <p class="text-sm text-gray-500">Masukkan password lama untuk verifikasi. Setelah diubah, Anda akan diminta masuk kembali.</p>
+        <div>
+          <label class="block text-sm font-medium text-gray-700 mb-1.5">Password Lama</label>
+          <input name="password_lama" type="password" required autocomplete="current-password" class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        </div>
+        <div>
+          <label class="block text-sm font-medium text-gray-700 mb-1.5">Password Baru (min. 8 karakter)</label>
+          <input name="password_baru" type="password" required minlength="8" autocomplete="new-password" class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        </div>
+        <div>
+          <label class="block text-sm font-medium text-gray-700 mb-1.5">Ulangi Password Baru</label>
+          <input name="konfirmasi" type="password" required minlength="8" autocomplete="new-password" class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        </div>
+        <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl px-4 py-3 text-sm">Simpan Password</button>
+      </form>`,
+    });
+    wrap.querySelector('#gantiPassForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = e.target.querySelector('button[type=submit]');
+      const baru = e.target.password_baru.value;
+      if (baru !== e.target.konfirmasi.value) { toast('Konfirmasi password tidak cocok.', 'error'); return; }
+      btn.disabled = true; btn.textContent = 'Menyimpan...';
+      try {
+        await A.api('/auth/ganti-password', { method: 'POST', body: { password_lama: e.target.password_lama.value, password_baru: baru } });
+        toast('Password berhasil diubah. Silakan masuk kembali.', 'success');
+        setTimeout(() => { A.setToken(null); A.setUser(null); location.href = '/login'; }, 1400);
+      } catch (err) { toast(err.message, 'error'); btn.disabled = false; btn.textContent = 'Simpan Password'; }
+    });
+  }
+
+  let sseSource = null;
+  let sseHandler = null;
+  // Sambungkan ke notifikasi real-time; handler dipanggil utk tiap event { event, message, ... }
+  function startSse(handler) {
+    sseHandler = handler;
+    if (sseSource || !document.body) return;
+    const token = A.getToken();
+    if (!token) return;
+    try {
+      const es = new EventSource('/api/notifications/stream?token=' + encodeURIComponent(token));
+      sseSource = es;
+      es.addEventListener('message', (e) => {
+        try { const d = JSON.parse(e.data || '{}'); if (sseHandler) sseHandler(d); } catch (err) {}
+      });
+      es.onerror = () => {
+        es.close();
+        if (sseSource === es) sseSource = null;
+        setTimeout(() => { if (!sseSource && A.getToken()) startSse(sseHandler); }, 5000);
+      };
+    } catch { sseSource = null; }
+  }
+  function stopSse() { if (sseSource) { sseSource.close(); sseSource = null; } }
+
+  // Sedang mengetik di input? (hindari me-render ulang yang mengganggu)
+  function isTyping() {
+    const a = document.activeElement;
+    return !!(a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT'));
+  }
+
   // Render shell (navbar + sidebar) untuk halaman dashboard
   const NAV_ITEMS = {
     mahasiswa: [
@@ -172,7 +236,8 @@ admin: [
             <p class="text-xs text-gray-500">${A.ROLE_LABEL[user.role]}</p>
           </div>
         </div>
-        <button onclick="SiUI.logout()" class="mt-3 w-full text-center text-xs font-medium text-red-600 hover:text-red-700 bg-red-50 hover:bg-red-100 rounded-lg px-3 py-1.5">Keluar</button>
+        <button onclick="SiUI.openGantiPassword()" class="mt-3 w-full text-center text-xs font-medium text-indigo-600 hover:text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg px-3 py-1.5">Ubah Password</button>
+        <button onclick="SiUI.logout()" class="mt-1.5 w-full text-center text-xs font-medium text-red-600 hover:text-red-700 bg-red-50 hover:bg-red-100 rounded-lg px-3 py-1.5">Keluar</button>
       </div>
     </aside>` : '';
 
@@ -189,6 +254,7 @@ admin: [
           </nav>
           <div class="p-4 border-t border-gray-100 space-y-2">
             <p class="text-sm font-semibold text-gray-900">${A.esc(user.name)}</p>
+            <button onclick="SiUI.openGantiPassword()" class="w-full text-center text-sm font-medium text-indigo-600 bg-indigo-50 rounded-lg px-3 py-2">Ubah Password</button>
             <button onclick="SiUI.logout()" class="w-full text-center text-sm font-medium text-red-600 bg-red-50 rounded-lg px-3 py-2">Keluar</button>
           </div>
         </div>
@@ -341,6 +407,7 @@ admin: [
             <summary class="cursor-pointer text-sm font-medium text-violet-700">Lihat checklist temuan</summary>
             <div class="mt-2 bg-white rounded-xl p-3 border border-violet-100">${renderReport(ctx.analysis.report)}</div>
           </details>
+          ${ctx.analysis.id ? `<a href="/report.html?analysis=${ctx.analysis.id}" target="_blank" class="mt-3 inline-flex items-center gap-1.5 text-xs font-semibold text-violet-700 bg-violet-50 hover:bg-violet-100 rounded-lg px-3 py-2 cursor-pointer">🖨 Cetak Laporan</a>` : ''}
         </div>`
       : `<div class="bg-white rounded-2xl border border-gray-100 shadow-sm p-4">
           <p class="text-xs text-amber-600 bg-amber-50 rounded-xl p-3">Belum ada analisis AI. Mahasiswa bisa menjalankan analisis dari halamannya.</p>
@@ -566,5 +633,5 @@ admin: [
     </div>`;
   }
 
-  global.SiUI = { toast, confirmDialog, openModal, renderReport, spinner, shell, navigate, logout, toggleMobile, emptyState, searchSelect, chatLayoutInto, chatThreadHtml, startPoll, releasePoll, unreadPill, registerPager, paginate, pagerBar };
+  global.SiUI = { toast, confirmDialog, openModal, renderReport, spinner, openGantiPassword, startSse, stopSse, isTyping, shell, navigate, logout, toggleMobile, emptyState, searchSelect, chatLayoutInto, chatThreadHtml, startPoll, releasePoll, unreadPill, registerPager, paginate, pagerBar };
 })(window);

@@ -4,8 +4,13 @@ const { getRow, getRows, runSql } = require('../config/db');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { ah } = require('../middleware/async');
 const { upload, uploadLimiter, validateFileContent } = require('../middleware/upload');
+const { notify } = require('../services/notifier');
 
 const router = express.Router();
+
+async function adminIds() {
+  return (await getRows("SELECT id FROM users WHERE role='admin' AND status='aktif'")).map((u) => u.id);
+}
 
 function hasAccess(bimbingan, user) {
   if (user.role === 'admin') return true;
@@ -47,6 +52,10 @@ router.post('/', requireRole('mahasiswa'), ah(async (req, res) => {
     await runSql('INSERT INTO revisi (bimbingan_id, sender_id, sender_role, type, content) VALUES (?, ?, ?, ?, ?)',
       [info.insertId, req.user.id, 'mahasiswa', 'komentar', String(pesan)]);
   }
+  notify('bimbingan', [+dosen_id].concat(await adminIds()), {
+    bimbingan_id: info.insertId, skripsi_id: skripsi.id,
+    message: 'Permintaan bimbingan baru dari ' + req.user.name + ': ' + (subjek || ''),
+  });
 
   res.status(201).json({ data: await getRow('SELECT * FROM bimbingan WHERE id = ?', [info.insertId]), message: 'Permintaan bimbingan dikirim.' });
 }));
@@ -123,6 +132,10 @@ router.post('/:id/komentar', requireRole('dosen', 'admin'), ah(async (req, res) 
     [b.id, req.user.id, 'dosen', 'komentar', content]);
   await runSql("UPDATE bimbingan SET status='diproses', updated_at=NOW() WHERE id=?", [b.id]);
   await runSql("UPDATE skripsi SET status='dalam_review', updated_at=NOW() WHERE id=?", [b.skripsi_id]);
+  notify('bimbingan', [b.mahasiswa_id].concat(await adminIds()), {
+    bimbingan_id: b.id, skripsi_id: b.skripsi_id,
+    message: 'Dosen menanggapi bimbingan "' + b.subjek + '".',
+  });
 
   res.status(201).json({ data: await getRow('SELECT * FROM revisi WHERE id = ?', [info.insertId]), message: 'Komentar terkirim.' });
 }));
@@ -164,6 +177,10 @@ router.post('/:id/revisi', requireRole('mahasiswa'), uploadLimiter, ah(async (re
   const info = await runSql('INSERT INTO revisi (bimbingan_id, sender_id, sender_role, type, content, file_id) VALUES (?, ?, ?, ?, ?, ?)',
     [b.id, req.user.id, 'mahasiswa', 'revisi', content || 'Revisi telah diunggah.', fileId]);
   await runSql("UPDATE bimbingan SET status='diproses', updated_at=NOW() WHERE id=?", [b.id]);
+  notify('bimbingan', [b.dosen_id].concat(await adminIds()), {
+    bimbingan_id: b.id, skripsi_id: b.skripsi_id,
+    message: 'Mahasiswa mengunggah revisi pada "' + b.subjek + '".',
+  });
 
   res.status(201).json({ data: await getRow('SELECT * FROM revisi WHERE id = ?', [info.insertId]), message: 'Revisi terkirim.' });
 }));
@@ -185,6 +202,10 @@ router.post('/:id/validasi', requireRole('dosen', 'admin'), ah(async (req, res) 
     [b.id, req.user.id, 'dosen', 'validasi', content || (finalStatus === 'selesai' ? 'Revisi disetujui.' : 'Revisi perlu diperbaiki lagi.')]);
   await runSql("UPDATE bimbingan SET status=?, updated_at=NOW() WHERE id=?", [finalStatus, b.id]);
   await runSql("UPDATE skripsi SET status=?, updated_at=NOW() WHERE id=?", [skripsiStatus, b.skripsi_id]);
+  notify('bimbingan', [b.mahasiswa_id].concat(await adminIds()), {
+    bimbingan_id: b.id, skripsi_id: b.skripsi_id,
+    message: 'Revisi Anda pada "' + b.subjek + '" ' + (finalStatus === 'selesai' ? 'divalidasi dosen (Selesai).' : 'perlu diperbaiki lagi.'),
+  });
 
   res.status(201).json({ data: await getRow('SELECT * FROM revisi WHERE id = ?', [info.insertId]), message: finalStatus === 'selesai' ? 'Revisi divalidasi & bimbingan ditutup.' : 'Bimbingan ditandai perbaikan lanjutan.' });
 }));

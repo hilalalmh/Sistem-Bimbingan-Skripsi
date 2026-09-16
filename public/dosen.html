@@ -290,6 +290,12 @@
       });
       await loadAll();
       render(active);
+      U.startSse(async () => {
+        await loadAll();
+        const tab = (location.hash || '#dashboard').replace('#', '');
+        if (currentChatId || U.isTyping()) return;
+        render(tab);
+      });
       window.addEventListener('focus', async () => {
         if (currentChatId) return;
         const tab = (location.hash || '#dashboard').replace('#', '');
