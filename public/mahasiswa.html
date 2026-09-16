@@ -1,0 +1,574 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dashboard Mahasiswa — SiBing</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    body{font-family:'Plus Jakarta Sans',ui-sans-serif,system-ui,sans-serif}
+    [data-spinner]{display:none}
+    .loading [data-spinner]{display:inline-flex}
+  </style>
+</head>
+<body class="bg-gray-50">
+  <div id="app"></div>
+
+  <script src="/js/api.js"></script>
+  <script src="/js/ui.js"></script>
+  <script>
+    (async function () {
+      const A = SiAPI, U = SiUI;
+      const user = await A.initAuth('mahasiswa');
+      if (!user) return;
+      const active = (location.hash || '#dashboard').replace('#', '');
+      let options = null, mySkripsi = [], myBimbingan = [], currentChatId = null;
+      let bimSearch = '', bimFilter = 'semua', bimPage = 1;
+
+      async function loadOptions() {
+        const r = await A.api('/options');
+        options = r.data;
+        document.title = options.site_name + ' — Mahasiswa';
+      }
+
+      async function loadSkripsi() {
+        const r = await A.api('/skripsi');
+        mySkripsi = r.data || [];
+      }
+
+      async function loadBimbingan() {
+        const r = await A.api('/bimbingan');
+        myBimbingan = r.data || [];
+      }
+
+      function render(activeTab) {
+        U.shell(user, activeTab);
+        const content = document.getElementById('content');
+        if (activeTab === 'dashboard') renderDashboard(content);
+        else if (activeTab === 'skripsi') renderSkripsi(content);
+        else if (activeTab === 'bimbingan' && currentChatId) renderChatInto(content, currentChatId);
+        else renderBimbingan(content);
+      }
+
+      // ---------- DASHBOARD ----------
+      function renderDashboard(el) {
+        const aktifBimbingan = myBimbingan.filter((b) => b.status === 'menunggu' || b.status === 'diproses').length;
+        const latestScore = mySkripsi.reduce((m, s) => Math.max(m, s.nilai_ai || 0), null);
+        const cards = [
+          { label: 'Skripsi', value: mySkripsi.length, icon: 'M12 6.25h7m-7 0l-3.5 3.5M12 6.25l3.5 3.5M12 17.75h7m-7 0l-3.5-3.5m3.5 3.5l3.5-3.5', color: 'bg-indigo-500' },
+          { label: 'Bimbingan Aktif', value: aktifBimbingan, icon: 'M8 10h8M8 14h5M12 3l6 3v12H6V6l6-3z', color: 'bg-emerald-500' },
+          { label: 'Nilai AI Terakhir', value: latestScore === null ? '—' : latestScore, icon: 'M20 6L9 17l-5-5', color: 'bg-violet-500' },
+        ];
+        el.innerHTML = `
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            ${cards.map((c) => `<div class="bg-white rounded-2xl border border-gray-100 p-5 flex items-center gap-4 shadow-sm">
+              <div class="w-11 h-11 rounded-xl ${c.color} text-white flex items-center justify-center shrink-0">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="${c.icon}"/></svg>
+              </div>
+              <div>
+                <p class="text-2xl font-extrabold text-gray-900 ${typeof c.value === 'number' && c.label === 'Nilai AI Terakhir' ? A.scoreColor(c.value) : ''}">${c.value}</p>
+                <p class="text-xs text-gray-500 font-medium">${c.label}</p>
+              </div>
+            </div>`).join('')}
+          </div>
+
+          <div class="mt-6 bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+            <div class="px-5 py-4 border-b border-gray-100 flex items-center justify-between">
+              <h2 class="font-bold text-gray-900">Skripsi Saya</h2>
+              <button onclick="SiUI.navigateTab('skripsi')" class="text-sm font-semibold text-indigo-600 hover:underline">Kelola →</button>
+            </div>
+            ${mySkripsi.length === 0 ? U.emptyState('', 'Belum ada skripsi. Klik "Buat Skripsi" untuk mulai.', `<button onclick="SiUI.navigateTab('skripsi')" class="mt-3 inline-flex items-center gap-2 text-sm font-semibold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 rounded-xl px-4 py-2">+ Buat Skripsi</button>`) : `
+            <div class="divide-y divide-gray-50">
+              ${mySkripsi.map((s) => `
+                <div class="px-5 py-4 flex items-start gap-4">
+                  <div class="min-w-0 flex-1">
+                    <p class="font-semibold text-gray-900 truncate">${A.esc(s.judul)}</p>
+                    <div class="flex flex-wrap items-center gap-2 mt-1.5">
+                      ${A.badge(s.status)}
+                      ${s.nilai_ai ? `<span class="text-xs font-semibold ${A.scoreColor(s.nilai_ai)}">AI: ${s.nilai_ai}</span>` : '<span class="text-xs text-gray-400">Belum dianalisis</span>'}
+                      <span class="text-xs text-gray-500">${s.jml_naskah} naskah</span>
+                    </div>
+                  </div>
+                  <button onclick="SiUI.navigateTab('skripsi'); SiUI.selectSkripsi(${s.id})" class="shrink-0 text-sm font-semibold text-indigo-600 hover:underline">Buka</button>
+                </div>`).join('')}
+            </div>`}
+          </div>
+
+          <div class="mt-6 bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+            <div class="px-5 py-4 border-b border-gray-100 flex items-center justify-between">
+              <h2 class="font-bold text-gray-900">Bimbingan Terakhir</h2>
+              <button onclick="SiUI.navigateTab('bimbingan')" class="text-sm font-semibold text-indigo-600 hover:underline">Lihat semua →</button>
+            </div>
+            ${myBimbingan.length === 0 ? U.emptyState('', 'Belum ada permintaan bimbingan.') : `
+            <div class="divide-y divide-gray-50">
+              ${myBimbingan.slice(0, 5).map((b) => `
+                <div class="px-5 py-4 flex items-center justify-between gap-3">
+                  <div class="min-w-0">
+                    <p class="font-semibold text-sm text-gray-900 truncate">${A.esc(b.subjek)}</p>
+                    <p class="text-xs text-gray-500 mt-0.5">${A.esc(b.dosen_name)} · ${A.fmtDate(b.updated_at)}</p>
+                  </div>
+                  <div class="flex items-center gap-2 shrink-0">${A.badge(b.status)}${U.unreadPill(b.unread)}</div>
+                </div>`).join('')}
+            </div>`}
+          </div>`;
+      }
+
+      // ---------- SKRIPSI ----------
+      function renderSkripsi(el) {
+        const topikList = (options?.topik || []).map((t) => `<option value="${t.id}">${A.esc(t.nama)}${t.prodi ? ' · ' + A.esc(t.prodi) : ''}</option>`).join('');
+        el.innerHTML = `
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
+            <div>
+              <h2 class="text-lg font-bold text-gray-900">Skripsi & Analisis AI</h2>
+              <p class="text-sm text-gray-500 mt-0.5">Unggah naskah, jalankan analisis otomatis, dan perbaiki sebelum bimbingan.</p>
+            </div>
+            ${mySkripsi.length === 0 ? `
+            <button onclick="SiUI.openSkripsiForm()" class="inline-flex items-center justify-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl px-4 py-2.5 text-sm transition">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" d="M12 5v14M5 12h14"/></svg>
+              Buat Skripsi
+            </button>` : `
+            <span class="text-xs text-gray-400">Satu mahasiswa hanya dapat memiliki satu skripsi.</span>`}
+          </div>
+          ${mySkripsi.length === 0 ? U.emptyState(`
+            <svg class="w-10 h-10" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.6a2 2 0 011.5.6l3.8 4a2 2 0 01.6 1.5V19a2 2 0 01-2 2z"/></svg>`,
+            'Belum ada skripsi terdaftar. Buat skripsi baru untuk mulai mengunggah naskah.', `<button onclick="SiUI.openSkripsiForm()" class="mt-3 inline-flex items-center gap-2 text-sm font-semibold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 rounded-xl px-4 py-2">+ Buat Skripsi</button>`) : `
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            ${mySkripsi.map((s) => `
+              <div class="bg-white rounded-2xl border border-gray-100 shadow-sm p-5 cursor-pointer hover:border-indigo-200 hover:shadow transition" onclick="SiUI.selectSkripsi(${s.id})">
+                <div class="flex items-start justify-between gap-3">
+                  <div class="min-w-0">
+                    ${A.badge(s.status)}
+                    <h3 class="font-bold text-gray-900 mt-2 leading-snug">${A.esc(s.judul)}</h3>
+                  </div>
+                  <div class="text-right shrink-0">
+                    ${s.nilai_ai ? `<div class="w-14 h-14 rounded-2xl flex flex-col items-center justify-center" style="background:${A.scoreBg(s.nilai_ai)}1a">
+                      <span class="text-lg font-extrabold ${A.scoreColor(s.nilai_ai)}">${s.nilai_ai}</span>
+                      <span class="text-[9px] font-semibold text-gray-400 uppercase">AI Score</span>
+                    </div>` : `<div class="w-14 h-14 rounded-2xl bg-gray-50 flex items-center justify-center text-[9px] font-semibold text-gray-400 text-center">BELUM<br>ANALISIS</div>`}
+                  </div>
+                </div>
+                <div class="flex flex-wrap gap-4 mt-3 text-xs text-gray-500">
+                  <span>${s.jml_naskah} naskah</span>
+                  <span>Diperbarui ${A.fmtDate(s.updated_at)}</span>
+                </div>
+                <div class="mt-4 flex gap-2">
+                  <button onclick="event.stopPropagation(); SiUI.selectSkripsi(${s.id})" class="flex-1 text-sm font-semibold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 rounded-xl px-3 py-2">Buka Detail</button>
+                </div>
+              </div>`).join('')}
+          </div>`}
+          <div id="skripsiDetail"></div>`;
+      }
+
+      // Form buat skripsi
+      U.openSkripsiForm = function () {
+        if (mySkripsi.length > 0) { U.toast('Anda sudah memiliki skripsi. Satu mahasiswa hanya dapat memiliki satu skripsi.', 'warning'); return; }
+        const topikOpts = (options?.topik || []).map((t) => `<option value="${A.esc(t.nama)}">${A.esc(t.nama)}${t.prodi ? ' · ' + A.esc(t.prodi) : ''}</option>`).join('');
+        const wrap = U.openModal({
+          title: 'Buat Skripsi Baru',
+          body: `<form id="skripsiForm" class="space-y-4">
+            <div>
+              <label class="block text-sm font-medium text-gray-700 mb-1.5">Judul Skripsi</label>
+              <textarea name="judul" required rows="3" placeholder="Contoh: Analisis Pengaruh Media Sosial terhadap Minat Belajar Mahasiswa" class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"></textarea>
+            </div>
+            <div>
+              <label class="block text-sm font-medium text-gray-700 mb-1.5">Topik</label>
+              <input name="topik" list="topikList" required placeholder="Ketik topik baru atau pilih dari daftar..." class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+              <datalist id="topikList">${topikOpts}</datalist>
+              <p class="text-xs text-gray-400 mt-1">Bisa diketik sendiri. Jika nama topik belum terdaftar, otomatis ditambahkan.</p>
+            </div>
+            <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl px-4 py-3 text-sm">Simpan</button>
+          </form>`,
+        });
+        wrap.querySelector('#skripsiForm').addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const btn = e.target.querySelector('button[type=submit]');
+          btn.disabled = true; btn.textContent = 'Menyimpan...';
+          try {
+            await A.api('/skripsi', { method: 'POST', body: {
+              judul: e.target.judul.value.trim(), topik: e.target.topik.value.trim(),
+            }});
+            U.toast('Skripsi berhasil dibuat.', 'success');
+            wrap.remove();
+            await loadSkripsi();
+            render('skripsi');
+          } catch (err) { U.toast(err.message, 'error'); btn.disabled = false; btn.textContent = 'Simpan'; }
+        });
+      };
+
+      // Detail skripsi (di bawah list)
+      U.selectSkripsi = async function (id) {
+        const box = document.getElementById('skripsiDetail');
+        box.innerHTML = `<div class="text-center py-10 text-sm text-gray-500"><div class="inline-block w-8 h-8 border-4 border-indigo-600 border-t-transparent rounded-full animate-spin"></div></div>`;
+        try {
+          const r = await A.api('/skripsi/' + id);
+          const s = r.data;
+          box.innerHTML = renderSkripsiDetail(s);
+          box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        } catch (err) { box.innerHTML = `<p class="text-sm text-red-600 py-6">${A.esc(err.message)}</p>`; }
+      };
+
+      function renderSkripsiDetail(s) {
+        const files = (s.files || []).map((f) => `
+          <div class="flex items-center gap-3 py-3 px-4 hover:bg-gray-50 rounded-xl transition">
+            <div class="w-9 h-9 rounded-lg ${f.file_type === 'naskah' ? 'bg-indigo-100 text-indigo-600' : f.file_type === 'revisi' ? 'bg-emerald-100 text-emerald-600' : 'bg-amber-100 text-amber-600'} flex items-center justify-center font-bold text-[10px] uppercase">${f.file_type.slice(0, 3)}</div>
+            <div class="min-w-0 flex-1">
+              <p class="text-sm font-semibold text-gray-800 truncate">${A.esc(f.original_name)}</p>
+              <p class="text-xs text-gray-500">v${f.version} · ${A.fmtDate(f.uploaded_at)} · ${(f.size / 1024).toFixed(0)} KB</p>
+            </div>
+            <button onclick="SiAPI.downloadFile(${f.id})" class="text-xs font-semibold text-indigo-600 hover:underline shrink-0 bg-transparent border-0 cursor-pointer">Unduh</button>
+            <button onclick="SiUI.analyzeFile(${s.id}, ${f.id})" class="text-xs font-semibold bg-indigo-600 text-white rounded-lg px-3 py-1.5 hover:bg-indigo-700 shrink-0">Analisis</button>
+          </div>`).join('') || '<p class="text-sm text-gray-400 px-4 py-3">Belum ada berkas.</p>';
+
+        const analyses = (s.analyses || []).map((a) => {
+          const rep = a.report;
+          return `<div class="rounded-xl border border-gray-100 p-4 mb-3">
+            <div class="flex items-center justify-between mb-2">
+              <div>
+                <span class="text-sm font-semibold text-gray-900">Analisis ${a.version} · ${A.esc(a.report?.filename || '—')}</span>
+                <span class="ml-2 text-xs text-gray-400">${a.status === 'selesai' ? A.fmtDate(a.analyzed_at) : a.status}</span>
+              </div>
+              <span class="text-xl font-extrabold ${A.scoreColor(a.overall)}">${a.overall ?? '—'}</span>
+            </div>
+            ${a.status !== 'selesai' ? `<p class="text-xs ${a.status === 'gagal' ? 'text-red-600' : 'text-gray-400'}">${A.esc(a.error || 'Sedang diproses...')}</p>` : `
+            <details>
+              <summary class="cursor-pointer text-sm font-medium text-indigo-600">Lihat laporan checklist</summary>
+              <div class="mt-3">${U.renderReport(rep)}</div>
+            </details>`}
+          </div>`;
+        }).join('') || '<p class="text-sm text-gray-400 py-3">Belum ada analisis.</p>';
+
+        const pembimbing = (s.pembimbing || []).map((p) => `
+          <span class="inline-flex items-center gap-2 bg-gray-50 border border-gray-100 rounded-full px-3 py-1 text-xs font-medium text-gray-700">
+            <span class="w-5 h-5 rounded-full bg-indigo-100 text-indigo-600 flex items-center justify-center text-[9px] font-bold">${A.esc((p.name || '?')[0])}</span>
+            Pembimbing ${p.ke}: ${A.esc(p.name)}
+          </span>`).join('') || '<span class="text-xs text-gray-400">Belum ada pembimbing (admin akan menugaskan).</span>';
+
+        return `
+        <div class="mt-6 bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+          <div class="px-5 py-4 border-b border-gray-100 flex flex-col sm:flex-row sm:items-center gap-2 justify-between">
+            <div>
+              <div class="flex flex-wrap items-center gap-2">${A.badge(s.status)}</div>
+              <h3 class="text-lg font-bold text-gray-900 mt-1.5">${A.esc(s.judul)}</h3>
+              <p class="text-xs text-gray-500 mt-1">Dibuat ${A.fmtDate(s.created_at)} · ${A.esc(s.topik?.nama || 'Tanpa topik')}</p>
+            </div>
+            <button onclick="SiUI.openUploadForm(${s.id})" class="inline-flex items-center justify-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl px-4 py-2.5 text-sm shrink-0">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a2 2 0 002 2h12a2 2 0 002-2v-1M12 4v12m0 0l-4-4m4 4l4-4"/></svg>
+              Unggah Dokumen
+            </button>
+          </div>
+          <div class="px-5 py-4"><div class="flex flex-wrap gap-2">${pembimbing}</div></div>
+          <div class="px-5 py-4 border-t border-gray-100">
+            <div class="flex items-center justify-between mb-3">
+              <h4 class="text-sm font-bold text-gray-700">Berkas (riwayat versi)</h4>
+              <span class="text-xs text-gray-400">${s.files.length} file · versi otomatis bertambah</span>
+            </div>
+            <div class="space-y-1">${files}</div>
+          </div>
+          <div class="px-5 py-4 border-t border-gray-100">
+            <h4 class="text-sm font-bold text-gray-700 mb-3">Riwayat Analisis AI</h4>
+            ${analyses}
+          </div>
+        </div>`;
+      }
+
+      // Upload form
+      U.openUploadForm = function (skripsiId) {
+        const wrap = U.openModal({
+          title: 'Unggah Dokumen',
+          body: `<form id="uploadForm" class="space-y-4">
+            <p class="text-sm text-gray-500">Format mendukung <b>.docx</b> dan <b>.pdf</b> (maks 25 MB). Versi otomatis bertambah setiap unggahan.</p>
+            <div>
+              <label class="block text-sm font-medium text-gray-700 mb-1.5">Tipe Berkas</label>
+              <select name="file_type" class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm">
+                <option value="naskah">Naskah Skripsi</option>
+                <option value="proposal">Proposal</option>
+                <option value="revisi">Revisi</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-sm font-medium text-gray-700 mb-1.5">Berkas</label>
+              <div id="dropzone" class="border-2 border-dashed border-indigo-200 bg-indigo-50/50 hover:border-indigo-400 hover:bg-indigo-50 rounded-2xl p-6 text-center cursor-pointer transition">
+                <svg class="w-8 h-8 mx-auto text-indigo-400" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a2 2 0 002 2h12a2 2 0 002-2v-1M12 4v12m0 0l-4-4m4 4l4-4"/></svg>
+                <p id="dropzoneText" class="text-sm font-medium text-gray-700 mt-2">Letakkan berkas di sini, atau <span class="text-indigo-600 font-semibold">klik untuk memilih</span></p>
+                <p class="text-xs text-gray-400 mt-1">.docx atau .pdf (maks 25 MB)</p>
+              </div>
+              <input type="file" name="file" accept=".docx,.pdf" required class="hidden" />
+            </div>
+            <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl px-4 py-3 text-sm">Unggah</button>
+          </form>`,
+        });
+        const dz = wrap.querySelector('#dropzone');
+        const fileInput = wrap.querySelector('input[name=file]');
+        const dzText = wrap.querySelector('#dropzoneText');
+        const setFile = (f) => {
+          const dt = new DataTransfer();
+          dt.items.add(f);
+          fileInput.files = dt.files;
+          dzText.innerHTML = `<span class="text-indigo-600 font-semibold">${A.esc(f.name)}</span> <span class="text-gray-400">(${(f.size / 1024).toFixed(0)} KB)</span>`;
+        };
+        dz.addEventListener('click', () => fileInput.click());
+        dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('border-indigo-500', 'bg-indigo-100'); });
+        dz.addEventListener('dragleave', () => { dz.classList.remove('border-indigo-500', 'bg-indigo-100'); });
+        dz.addEventListener('drop', (e) => {
+          e.preventDefault();
+          dz.classList.remove('border-indigo-500', 'bg-indigo-100');
+          const f = e.dataTransfer.files && e.dataTransfer.files[0];
+          if (f) setFile(f);
+        });
+        fileInput.addEventListener('change', () => { if (fileInput.files[0]) setFile(fileInput.files[0]); });
+        wrap.querySelector('#uploadForm').addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const btn = e.target.querySelector('button[type=submit]');
+          btn.disabled = true; btn.textContent = 'Mengunggah...';
+          const fd = new FormData();
+          const fileType = e.target.elements.file_type.value;
+          fd.append('file', e.target.elements.file.files[0]);
+          fd.append('file_type', fileType);
+          try {
+            const r = await A.api('/skripsi/' + skripsiId + '/files', { method: 'POST', body: fd });
+            U.toast(r.message || 'Berkas terunggah.', 'success');
+            wrap.remove();
+            await loadSkripsi();
+            render('skripsi');
+            U.selectSkripsi(skripsiId);
+          } catch (err) { U.toast(err.message, 'error'); btn.disabled = false; btn.textContent = 'Unggah'; }
+        });
+      };
+
+      // Analisis
+      U.analyzeFile = async function (skripsiId, fileId) {
+        if (!await U.confirmDialog({ title: 'Jalankan Analisis AI?', message: 'Sistem akan membaca seluruh isi dokumen dan menghasilkan laporan checklist. Bisa memakan waktu beberapa detik.', okText: 'Analisis', danger: false })) return;
+        const stop = U.spinner('Menganalisis naskah...');
+        try {
+          const r = await A.api(`/skripsi/${skripsiId}/analyze`, { method: 'POST', body: { file_id: fileId } });
+          const score = r.data.overall;
+          stop();
+          U.toast(`Analisis selesai — skor ${score}. Lihat checklist pada riwayat analisis.`, 'success');
+          await loadSkripsi();
+          U.selectSkripsi(skripsiId);
+        } catch (err) {
+          stop();
+          U.toast(err.message, 'error');
+        }
+      };
+
+      // ---------- BIMBINGAN ----------
+      function renderBimbingan(el) {
+        const filterBtns = ['semua', 'menunggu', 'diproses', 'selesai', 'ditolak'].map((f) => `
+          <button data-filter="${f}" onclick="SiUI.mhsFilterBim('${f}')" class="filter-btn px-3 py-1.5 rounded-lg text-xs font-semibold transition bg-gray-200 text-gray-600">${f[0].toUpperCase() + f.slice(1)}</button>`).join('');
+        el.innerHTML = `
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
+            <div>
+              <h2 class="text-lg font-bold text-gray-900">Bimbingan</h2>
+              <p class="text-sm text-gray-500 mt-0.5">Ajukan bimbingan ke dosen pembimbing, unggah revisi, dan lacak validasi.</p>
+            </div>
+            <button onclick="SiUI.openBimbinganForm()" class="inline-flex items-center justify-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl px-4 py-2.5 text-sm transition">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" d="M12 5v14M5 12h14"/></svg>
+              Ajukan Bimbingan
+            </button>
+          </div>
+          <div class="bg-white rounded-2xl border border-gray-100 shadow-sm p-4 mb-4">
+            <input id="bimSearch" value="${A.esc(bimSearch)}" oninput="SiUI.mhsSetBimSearch(this.value)" placeholder="Cari subjek, dosen, atau judul..." class="w-full text-sm rounded-xl border border-gray-200 px-4 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+            <div class="flex flex-wrap gap-1.5 mt-3" id="filters">${filterBtns}</div>
+          </div>
+          <div id="bimList" class="grid grid-cols-1 lg:grid-cols-2 gap-4"></div>
+          <div id="bimPager"></div>`;
+        U.mhsFilterBim(bimFilter);
+        U.startPoll({
+          el,
+          alive: () => currentChatId === null && !!document.getElementById('bimList'),
+          fn: async () => {
+            if (document.hidden || currentChatId) return;
+            try { await loadBimbingan(); mhsBimList(); } catch (e) {}
+          },
+        });
+      }
+
+      function mhsBimList() {
+        const el = document.getElementById('bimList');
+        const pg = document.getElementById('bimPager');
+        if (!el) return;
+        const q = bimSearch.toLowerCase();
+        let list = myBimbingan;
+        if (bimFilter !== 'semua') list = list.filter((b) => b.status === bimFilter);
+        if (q) list = list.filter((b) => (b.subjek + ' ' + (b.dosen_name || '') + ' ' + (b.judul || '')).toLowerCase().includes(q));
+        const per = 8;
+        const pages = Math.max(1, Math.ceil(list.length / per));
+        if (bimPage > pages) bimPage = pages;
+        const slice = list.slice((bimPage - 1) * per, bimPage * per);
+        if (slice.length === 0) { el.innerHTML = U.emptyState('', 'Tidak ada bimbingan yang cocok.'); pg.innerHTML = ''; return; }
+        el.innerHTML = slice.map((b) => `
+          <div class="bg-white rounded-2xl border border-gray-100 shadow-sm p-5">
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-2 mb-1.5">${A.badge(b.status)}${U.unreadPill(b.unread)}</div>
+                <h3 class="font-bold text-gray-900 leading-snug">${A.esc(b.subjek)}</h3>
+              </div>
+            </div>
+            <p class="text-xs text-gray-500 mt-1.5">${A.esc(b.dosen_name)} · ${A.esc(b.judul)}</p>
+            <p class="text-xs text-gray-400 mt-1">Diajukan ${A.fmtDate(b.created_at)} · diupdate ${A.fmtDate(b.updated_at)}</p>
+            <button onclick="SiUI.openChat(${b.id})" class="mt-4 w-full text-sm font-semibold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 rounded-xl px-3 py-2.5">Buka Percakapan & Riwayat</button>
+          </div>`).join('');
+        pg.innerHTML = U.pagerBar('bimMhs', bimPage, list.length, per);
+        U.registerPager('bimMhs', (p) => { bimPage = p; mhsBimList(); });
+      }
+
+      U.mhsSetBimSearch = function (v) { bimSearch = v; bimPage = 1; mhsBimList(); };
+      U.mhsFilterBim = function (filter) {
+        bimFilter = filter; bimPage = 1;
+        document.querySelectorAll('.filter-btn').forEach((b) => {
+          const on = b.dataset.filter === filter;
+          b.classList.toggle('bg-indigo-600', on); b.classList.toggle('text-white', on);
+          b.classList.toggle('bg-gray-200', !on); b.classList.toggle('text-gray-600', !on);
+        });
+        mhsBimList();
+      };
+
+      U.openBimbinganForm = function () {
+        const skripsiOpts = mySkripsi.map((s) => `<option value="${s.id}">${A.esc(s.judul)}</option>`).join('') || '<option value="">— tidak ada skripsi —</option>';
+        const dosenOpts = (options?.dosen || []).map((d) => `<option value="${d.id}">${A.esc(d.name)}</option>`).join('') || '<option value="">— tidak ada dosen —</option>';
+        const wrap = U.openModal({
+          title: 'Ajukan Bimbingan',
+          body: `<form id="bimForm" class="space-y-4">
+            <div>
+              <label class="block text-sm font-medium text-gray-700 mb-1.5">Skripsi</label>
+              <select name="skripsi_id" required class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm">${skripsiOpts}</select>
+            </div>
+            <div>
+              <label class="block text-sm font-medium text-gray-700 mb-1.5">Dosen Pembimbing</label>
+              <select name="dosen_id" required class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm">${dosenOpts}</select>
+              <p class="text-xs text-gray-400 mt-1">Pilih pembimbing yang terdaftar pada skripsi Anda.</p>
+            </div>
+            <div>
+              <label class="block text-sm font-medium text-gray-700 mb-1.5">Subjek</label>
+              <input type="text" name="subjek" required placeholder="Contoh: Bimbingan BAB I & II" class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm" />
+            </div>
+            <div>
+              <label class="block text-sm font-medium text-gray-700 mb-1.5">Pesan / Catatan</label>
+              <textarea name="pesan" rows="3" placeholder="Jelaskan bagian yang ingin dibimbing atau kendala..." class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm"></textarea>
+            </div>
+            <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl px-4 py-3 text-sm">Kirim</button>
+          </form>`,
+        });
+        wrap.querySelector('#bimForm').addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const btn = e.target.querySelector('button[type=submit]');
+          btn.disabled = true; btn.textContent = 'Mengirim...';
+          try {
+            await A.api('/bimbingan', { method: 'POST', body: {
+              skripsi_id: Number(e.target.skripsi_id.value),
+              dosen_id: Number(e.target.dosen_id.value),
+              subjek: e.target.subjek.value.trim(),
+              pesan: e.target.pesan.value.trim() || null,
+            }});
+            U.toast('Permintaan bimbingan terkirim.', 'success');
+            wrap.remove();
+            await loadBimbingan();
+            render('bimbingan');
+          } catch (err) { U.toast(err.message, 'error'); btn.disabled = false; btn.textContent = 'Kirim'; }
+        });
+      };
+
+      // Percakapan bimbingan — tampilan penuh
+      U.openChat = function (id) {
+        currentChatId = id;
+        const cur = (location.hash || '#dashboard').replace('#', '');
+        if (cur !== 'bimbingan') { skipHash = 'bimbingan'; location.hash = 'bimbingan'; }
+        render('bimbingan');
+      };
+      U.closeChat = function () { currentChatId = null; render('bimbingan'); };
+
+      function markSeen(bimId) {
+        myBimbingan.forEach((b) => { if (b.id === bimId) b.unread = 0; });
+        A.api('/bimbingan/' + bimId + '/seen', { method: 'POST' }).catch(() => {});
+      }
+
+      function toThread(d) {
+        return (d.revisi || []).map((rv) => ({
+          fromStudent: rv.sender_role === 'mahasiswa',
+          name: rv.sender_name, date: rv.created_at, content: rv.content,
+          type: rv.type, fileId: rv.file_id, fileName: rv.attachment_name, version: rv.version,
+        }));
+      }
+
+      async function renderChatInto(el, id) {
+        el.innerHTML = `<div class="py-16 flex flex-col items-center gap-2 text-sm text-gray-400"><div class="w-8 h-8 border-4 border-indigo-600 border-t-transparent rounded-full animate-spin"></div>Memuat percakapan...</div>`;
+        let r;
+        try { r = await A.api('/bimbingan/' + id); } catch (err) { el.innerHTML = `<p class="text-sm text-red-600 py-10 text-center">${A.esc(err.message)}</p>`; return; }
+        const d = r.data;
+        let sd = null;
+        try { sd = await A.api('/skripsi/' + d.skripsi.id); } catch {}
+        const files = sd?.data?.files || [];
+        const latest = (sd?.data?.analyses || []).filter((a) => a.status === 'selesai')[0] || null;
+        const thread = toThread(d);
+        U.chatLayoutInto(el, {
+          id, subjek: d.bimbingan.subjek, status: d.bimbingan.status, judul: d.skripsi.judul,
+          opponentName: d.dosen.name, opponentSub: `NIP ${d.dosen.nim_nip || '-'} · ${d.skripsi.prodi || ''}`,
+          thread, files, analysis: latest,
+          finished: d.bimbingan.status === 'selesai' || d.bimbingan.status === 'ditolak',
+          isStudent: true,
+        }, {
+          sendRevisi: async ({ content, file }) => {
+            const fd = new FormData();
+            fd.append('content', content);
+            if (file) fd.append('file', file);
+            await A.api(`/bimbingan/${id}/revisi`, { method: 'POST', body: fd });
+            U.toast('Revisi terkirim ke dosen.', 'success');
+          },
+          poll: async () => {
+            let pr;
+            try { pr = await A.api('/bimbingan/' + id); } catch (err) { return; }
+            const html = U.chatThreadHtml(toThread(pr.data));
+            const tb = el.querySelector('#chatThread');
+            let changed = false;
+            if (tb && tb.innerHTML.trim() !== html.trim()) {
+              tb.innerHTML = html;
+              tb.scrollTop = tb.scrollHeight;
+              changed = true;
+            }
+            const badge = A.badge(pr.data.bimbingan.status);
+            const top = el.querySelector('#chatBadgeTop');
+            const left = el.querySelector('#chatBadgeLeft');
+            if (top) top.innerHTML = badge;
+            if (left) left.innerHTML = badge;
+            markSeen(id);
+            return changed;
+          },
+          reload: async () => { await loadBimbingan(); await renderChatInto(el, id); },
+        });
+        markSeen(id);
+      }
+
+      // ---------- Navigasi ----------
+      let skipHash = null;
+      U.navigateTab = function (tab) {
+        const cur = (location.hash || '#dashboard').replace('#', '');
+        if (cur === tab) return render(tab);
+        skipHash = tab;
+        location.hash = tab;
+        render(tab);
+      };
+      U.toggleMobile = function () { document.getElementById('mobileMenu')?.classList.toggle('hidden'); };
+      U.logout = function () { A.setToken(null); A.setUser(null); location.href = '/login'; };
+
+      // Init
+      window.addEventListener('hashchange', () => {
+        const tab = (location.hash || '#dashboard').replace('#', '');
+        if (skipHash === tab) { skipHash = null; return; }
+        skipHash = null;
+        render(tab);
+      });
+      await loadOptions();
+      await Promise.all([loadSkripsi(), loadBimbingan()]);
+      render(active);
+      window.addEventListener('focus', async () => {
+        if (currentChatId) return;
+        const tab = (location.hash || '#dashboard').replace('#', '');
+        if (tab === 'bimbingan') { await loadBimbingan(); render('bimbingan'); }
+      });
+    })();
+  </script>
+</body>
+</html>

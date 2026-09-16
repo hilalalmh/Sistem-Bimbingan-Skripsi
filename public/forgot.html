@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lupa Password — SiBing</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    body { font-family: 'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-serif; }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(8px);} to { opacity: 1; transform: none;} }
+    .fade-in { animation: fadeIn .5s ease; }
+  </style>
+</head>
+<body class="min-h-screen bg-gradient-to-br from-indigo-600 via-indigo-500 to-violet-600 flex items-center justify-center p-4">
+  <div class="w-full max-w-md">
+    <div class="bg-white rounded-3xl shadow-2xl p-8 fade-in">
+      <div class="flex items-center gap-2 mb-5">
+        <div class="w-10 h-10 rounded-xl bg-indigo-600 flex items-center justify-center font-extrabold text-white">SB</div>
+        <div>
+          <p class="font-extrabold text-gray-900 leading-tight">Lupa Password</p>
+          <p class="text-xs text-gray-400">SiBing — Sistem Bimbingan Skripsi</p>
+        </div>
+      </div>
+      <p class="text-sm text-gray-500">Masukkan email akun Anda. Tautan untuk mengatur ulang password akan dikirim.</p>
+      <form id="forgotForm" class="mt-5 space-y-4">
+        <div>
+          <label class="block text-sm font-medium text-gray-700 mb-1.5">Email</label>
+          <input type="email" name="email" required autocomplete="email" placeholder="nama@univ.ac.id"
+            class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent" />
+        </div>
+        <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl px-4 py-3 text-sm transition">Kirim Tautan Reset</button>
+      </form>
+      <div id="msgBox" class="hidden mt-4 text-sm rounded-xl px-4 py-2.5"></div>
+      <p class="text-center text-xs text-gray-400 mt-6"><a href="/login" class="text-indigo-600 font-semibold hover:underline">← Kembali ke masuk</a></p>
+    </div>
+  </div>
+  <script src="/js/api.js"></script>
+  <script>
+    (function () {
+      const form = document.getElementById('forgotForm');
+      const box = document.getElementById('msgBox');
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        box.classList.add('hidden');
+        const btn = form.querySelector('button[type=submit]');
+        btn.disabled = true; btn.textContent = 'Mengirim...';
+        try {
+          const r = await SiAPI.api('/auth/forgot', { method: 'POST', body: { email: form.email.value.trim() } });
+          box.textContent = r.message;
+          box.className = 'mt-4 text-sm rounded-xl px-4 py-2.5 text-emerald-700 bg-emerald-50 border border-emerald-100';
+          if (r.devResetUrl) {
+            const link = document.createElement('p');
+            link.className = 'mt-2 text-xs break-all';
+            link.innerHTML = 'Mode pengembangan — tautan uji:<br><a href="' + SiAPI.esc(r.devResetUrl) + '" class="text-indigo-600 underline">' + SiAPI.esc(r.devResetUrl) + '</a>';
+            box.appendChild(link);
+          }
+          box.classList.remove('hidden');
+          form.style.display = 'none';
+        } catch (err) {
+          box.textContent = err.message;
+          box.className = 'mt-4 text-sm rounded-xl px-4 py-2.5 text-red-700 bg-red-50 border border-red-100';
+          box.classList.remove('hidden');
+          btn.disabled = false; btn.textContent = 'Kirim Tautan Reset';
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

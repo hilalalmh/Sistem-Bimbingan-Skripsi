@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dashboard Dosen — SiBing</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>body{font-family:'Plus Jakarta Sans',ui-sans-serif,system-ui,sans-serif}</style>
+</head>
+<body class="bg-gray-50">
+  <div id="app"></div>
+
+  <script src="/js/api.js"></script>
+  <script src="/js/ui.js"></script>
+  <script>
+    (async function () {
+      const A = SiAPI, U = SiUI;
+      const user = await A.initAuth('dosen');
+      if (!user) return;
+      const active = (location.hash || '#dashboard').replace('#', '');
+      let bimbingan = [], dosenSkripsi = [], currentChatId = null;
+      let bimFilter = '', bimSearch = '', bimPage = 1;
+
+      function promptForNote() {
+        return new Promise((resolve) => {
+          const wrap2 = U.openModal({
+            title: 'Minta Perbaikan Lanjutan',
+            body: `<form id="tolakForm" class="space-y-3">
+              <textarea name="content" rows="3" required placeholder="Sebutkan apa saja yang masih perlu diperbaiki..." class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm"></textarea>
+              <button type="submit" class="w-full bg-red-600 hover:bg-red-700 text-white font-semibold rounded-xl px-4 py-2.5 text-sm">Kirim Catatan</button>
+            </form>`,
+          });
+          wrap2.querySelector('#tolakForm').addEventListener('submit', (e) => {
+            e.preventDefault();
+            const v = e.target.content.value.trim();
+            if (!v) return;
+            wrap2.remove();
+            resolve(v);
+          });
+          const observer = new MutationObserver(() => { if (!document.body.contains(wrap2)) { resolve(null); observer.disconnect(); } });
+          observer.observe(document.body, { childList: true });
+        });
+      }
+
+      async function loadAll() {
+        const [rb, rs] = await Promise.all([A.api('/bimbingan'), A.api('/skripsi')]);
+        bimbingan = rb.data || [];
+        dosenSkripsi = rs.data || [];
+      }
+
+      function render(tab) {
+        U.shell(user, tab);
+        const el = document.getElementById('content');
+        if (tab === 'bimbingan' && currentChatId) renderChatInto(el, currentChatId);
+        else if (tab === 'dashboard') renderDashboard(el);
+        else renderBimbingan(el);
+      }
+
+      // ---------- DASHBOARD ----------
+      function renderDashboard(el) {
+        const pending = bimbingan.filter((b) => b.status === 'menunggu').length;
+        const perbaiki = dosenSkripsi.filter((s) => s.status === 'direvisi' || s.status === 'dalam_review').length;
+        const tuntas = bimbingan.filter((b) => b.status === 'selesai').length;
+        const cards = [
+          { label: 'Mahasiswa Bimbingan', value: dosenSkripsi.length, color: 'bg-indigo-500', icon: '' },
+          { label: 'Menunggu Respons', value: pending, color: 'bg-amber-500', icon: '' },
+          { label: 'Dalam Review', value: perbaiki, color: 'bg-orange-500', icon: '' },
+          { label: 'Bimbingan Selesai', value: tuntas, color: 'bg-emerald-500', icon: '' },
+        ];
+        el.innerHTML = `
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            ${cards.map((c) => `<div class="bg-white rounded-2xl border border-gray-100 p-5 shadow-sm">
+              <div class="flex items-center justify-between">
+                <p class="text-2xl font-extrabold text-gray-900">${c.value}</p>
+                <div class="w-9 h-9 rounded-xl ${c.color} text-white flex items-center justify-center text-xs font-bold"></div>
+              </div>
+              <p class="text-xs text-gray-500 font-medium mt-1">${c.label}</p>
+            </div>`).join('')}
+          </div>
+
+          <div class="mt-6 bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+            <div class="px-5 py-4 border-b border-gray-100 flex items-center justify-between">
+              <h2 class="font-bold text-gray-900">Permintaan Bimbingan Terbaru</h2>
+              <button onclick="SiUI.navigateTab('bimbingan')" class="text-sm font-semibold text-indigo-600 hover:underline">Kelola →</button>
+            </div>
+            ${bimbingan.length === 0 ? U.emptyState('', 'Belum ada permintaan bimbingan.') : `
+            <div class="divide-y divide-gray-50">
+              ${bimbingan.slice(0, 6).map((b) => `
+                <div class="px-5 py-4 flex items-center justify-between gap-3">
+                  <div class="min-w-0">
+                    <p class="font-semibold text-sm text-gray-900 truncate">${A.esc(b.subjek)}</p>
+                    <p class="text-xs text-gray-500 mt-0.5">${A.esc(b.mahasiswa_name)} (${A.esc(b.nim)}) · ${A.esc(b.judul)}</p>
+                  </div>
+                  <div class="flex items-center gap-2 shrink-0">
+                    ${U.unreadPill(b.unread)}
+                    <button onclick="SiUI.openChat(${b.id})" class="text-xs font-semibold ${b.status === 'menunggu' ? 'bg-amber-50 text-amber-700 hover:bg-amber-100' : 'text-indigo-600 hover:underline'} rounded-lg px-3 py-1.5">${b.status === 'menunggu' ? 'Respon' : 'Buka'}</button>
+                  </div>
+                </div>`).join('')}
+            </div>`}
+          </div>
+
+          <div class="mt-6 bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+            <div class="px-5 py-4 border-b border-gray-100">
+              <h2 class="font-bold text-gray-900">Mahasiswa Bimbingan & Skor AI</h2>
+            </div>
+            ${dosenSkripsi.length === 0 ? U.emptyState('', 'Belum ada mahasiswa yang dibimbing.') : `
+            <div class="divide-y divide-gray-50">
+              ${dosenSkripsi.map((s) => `
+                <div class="px-5 py-4 flex items-center justify-between gap-3">
+                  <div class="min-w-0">
+                    <p class="font-semibold text-sm text-gray-900 truncate">${A.esc(s.mahasiswa_name)}</p>
+                    <p class="text-xs text-gray-500 truncate mt-0.5">${A.esc(s.judul)}</p>
+                  </div>
+                  <div class="flex items-center gap-3 shrink-0">
+                    ${s.nilai_ai ? `<span class="text-sm font-extrabold ${A.scoreColor(s.nilai_ai)}">${s.nilai_ai}</span>` : '<span class="text-xs text-gray-400">-</span>'}
+                    ${A.badge(s.status)}
+                  </div>
+                </div>`).join('')}
+            </div>`}
+          </div>`;
+      }
+
+      // ---------- BIMBINGAN ----------
+      function renderBimbingan(el) {
+        const filterBtns = ['', 'menunggu', 'diproses', 'selesai', 'ditolak'].map((f) => `
+          <button data-filter="${f}" onclick="SiUI.filterBim('${f}')" class="filter-btn px-3 py-1.5 rounded-lg text-xs font-semibold transition bg-gray-200 text-gray-600">${f ? f[0].toUpperCase() + f.slice(1) : 'Semua'}</button>`).join('');
+        el.innerHTML = `
+          <div class="mb-6">
+            <h2 class="text-lg font-bold text-gray-900">Bimbingan & Validasi</h2>
+            <p class="text-sm text-gray-500 mt-0.5">Baca naskah & hasil analisis AI, beri komentar, lalu validasi revisi mahasiswa.</p>
+          </div>
+          <div class="bg-white rounded-2xl border border-gray-100 shadow-sm p-4 mb-4">
+            <input id="bimSearch" value="${A.esc(bimSearch)}" oninput="SiUI.dosSetBimSearch(this.value)" placeholder="Cari subjek, mahasiswa, atau judul..." class="w-full text-sm rounded-xl border border-gray-200 px-4 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+            <div class="flex flex-wrap gap-1.5 mt-3" id="filters">${filterBtns}</div>
+          </div>
+          <div id="bimList" class="grid grid-cols-1 lg:grid-cols-2 gap-4"></div>
+          <div id="bimPager"></div>`;
+        U.filterBim(bimFilter);
+        U.startPoll({
+          el,
+          alive: () => currentChatId === null && !!document.getElementById('bimList'),
+          fn: async () => {
+            if (document.hidden || currentChatId) return;
+            try { await loadAll(); dosBimList(); } catch (e) {}
+          },
+        });
+      }
+
+      function dosBimList() {
+        const el = document.getElementById('bimList');
+        const pg = document.getElementById('bimPager');
+        if (!el) return;
+        const q = bimSearch.toLowerCase();
+        let list = bimbingan;
+        if (bimFilter) list = list.filter((b) => b.status === bimFilter);
+        if (q) list = list.filter((b) => (b.subjek + ' ' + (b.mahasiswa_name || '') + ' ' + (b.judul || '')).toLowerCase().includes(q));
+        const per = 10;
+        const pages = Math.max(1, Math.ceil(list.length / per));
+        if (bimPage > pages) bimPage = pages;
+        const slice = list.slice((bimPage - 1) * per, bimPage * per);
+        if (slice.length === 0) { el.innerHTML = U.emptyState('', 'Tidak ada bimbingan pada status ini.'); pg.innerHTML = ''; return; }
+        el.innerHTML = slice.map((b) => `
+          <div class="bg-white rounded-2xl border ${b.status === 'menunggu' ? 'border-amber-200' : 'border-gray-100'} shadow-sm p-5">
+            <div class="flex items-start justify-between gap-2">
+              <div>
+                <div class="flex flex-wrap gap-2 mb-1.5">${A.badge(b.status)}</div>
+                <h3 class="font-bold text-gray-900 leading-snug">${A.esc(b.subjek)}</h3>
+                <div class="mt-1.5 flex flex-wrap items-center gap-2">${U.unreadPill(b.unread)}<p class="text-xs text-gray-500">${A.esc(b.mahasiswa_name)} (${A.esc(b.nim)})</p></div>
+              </div>
+            </div>
+            <p class="text-xs text-gray-400 mt-1">${A.esc(b.judul)}</p>
+            <p class="text-xs text-gray-400">Diajukan ${A.fmtDate(b.created_at)}</p>
+            <button onclick="SiUI.openChat(${b.id})" class="mt-4 w-full text-sm font-semibold ${b.status === 'menunggu' ? 'bg-amber-500 hover:bg-amber-600 text-white' : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-600'} rounded-xl px-3 py-2.5">${b.status === 'menunggu' ? 'Respon Sekarang' : 'Buka Detail'}</button>
+          </div>`).join('');
+        pg.innerHTML = U.pagerBar('bimDosen', bimPage, list.length, per);
+        U.registerPager('bimDosen', (p) => { bimPage = p; dosBimList(); });
+      }
+
+      U.dosSetBimSearch = function (v) { bimSearch = v; bimPage = 1; dosBimList(); };
+
+      U.filterBim = function (filter) {
+        bimFilter = filter;
+        bimPage = 1;
+        document.querySelectorAll('.filter-btn').forEach((b) => {
+          const on = b.dataset.filter === filter;
+          b.classList.toggle('bg-indigo-600', on); b.classList.toggle('text-white', on);
+          b.classList.toggle('bg-gray-200', !on); b.classList.toggle('text-gray-600', !on);
+        });
+        dosBimList();
+      };
+
+      // Percakapan bimbingan — tampilan penuh
+      U.openChat = function (id) {
+        currentChatId = id;
+        const cur = (location.hash || '#dashboard').replace('#', '');
+        if (cur !== 'bimbingan') { skipHash = 'bimbingan'; location.hash = 'bimbingan'; }
+        render('bimbingan');
+      };
+      U.closeChat = function () { currentChatId = null; render('bimbingan'); };
+
+      function markSeen(bimId) {
+        bimbingan.forEach((b) => { if (b.id === bimId) b.unread = 0; });
+        A.api('/bimbingan/' + bimId + '/seen', { method: 'POST' }).catch(() => {});
+      }
+
+      function toThread(d) {
+        return (d.revisi || []).map((rv) => ({
+          fromStudent: rv.sender_role === 'mahasiswa',
+          name: rv.sender_name, date: rv.created_at, content: rv.content,
+          type: rv.type, fileId: rv.file_id, fileName: rv.attachment_name, version: rv.version,
+        }));
+      }
+
+      async function renderChatInto(el, id) {
+        el.innerHTML = `<div class="py-16 flex flex-col items-center gap-2 text-sm text-gray-400"><div class="w-8 h-8 border-4 border-indigo-600 border-t-transparent rounded-full animate-spin"></div>Memuat percakapan...</div>`;
+        let r;
+        try { r = await A.api('/bimbingan/' + id); } catch (err) { el.innerHTML = `<p class="text-sm text-red-600 py-10 text-center">${A.esc(err.message)}</p>`; return; }
+        const d = r.data;
+        let sd = null;
+        try { sd = await A.api('/skripsi/' + d.skripsi.id); } catch {}
+        const files = sd?.data?.files || [];
+        const latest = (sd?.data?.analyses || []).filter((a) => a.status === 'selesai')[0] || null;
+        const thread = toThread(d);
+        const thisId = id;
+        U.chatLayoutInto(el, {
+          id, subjek: d.bimbingan.subjek, status: d.bimbingan.status, judul: d.skripsi.judul,
+          opponentName: d.skripsi.mahasiswa_name,
+          opponentSub: `NIM ${d.skripsi.nim_nip || '-'} · ${d.skripsi.prodi || ''}`,
+          thread, files, analysis: latest,
+          finished: d.bimbingan.status === 'selesai' || d.bimbingan.status === 'ditolak',
+          isStudent: false,
+        }, {
+          sendKomentar: async (content) => {
+            await A.api(`/bimbingan/${thisId}/komentar`, { method: 'POST', body: { content } });
+            U.toast('Komentar terkirim ke mahasiswa.', 'success');
+          },
+          validasi: async () => {
+            if (!await U.confirmDialog({ title: 'Validasi Revisi?', message: 'Revisi mahasiswa akan disetujui dan bimbingan ditutup sebagai Selesai.', okText: 'Validasi', danger: false })) return;
+            await A.api(`/bimbingan/${thisId}/validasi`, { method: 'POST', body: { status: 'selesai' } });
+            U.toast('Revisi divalidasi. Bimbingan selesai.', 'success');
+          },
+          tolak: async () => {
+            const msg = await promptForNote();
+            if (msg === null) return;
+            await A.api(`/bimbingan/${thisId}/validasi`, { method: 'POST', body: { status: 'ditolak', content: msg } });
+            U.toast('Bimbingan ditandai perlu perbaikan lanjutan.', 'success');
+          },
+          poll: async () => {
+            let pr;
+            try { pr = await A.api('/bimbingan/' + thisId); } catch (err) { return; }
+            const html = U.chatThreadHtml(toThread(pr.data));
+            const tb = el.querySelector('#chatThread');
+            let changed = false;
+            if (tb && tb.innerHTML.trim() !== html.trim()) {
+              tb.innerHTML = html;
+              tb.scrollTop = tb.scrollHeight;
+              changed = true;
+            }
+            const badge = A.badge(pr.data.bimbingan.status);
+            const top = el.querySelector('#chatBadgeTop');
+            const left = el.querySelector('#chatBadgeLeft');
+            if (top) top.innerHTML = badge;
+            if (left) left.innerHTML = badge;
+            markSeen(thisId);
+            return changed;
+          },
+          reload: async () => { await loadAll(); await renderChatInto(el, thisId); },
+        });
+        markSeen(thisId);
+      }
+
+      let skipHash = null;
+      U.navigateTab = function (tab) {
+        const cur = (location.hash || '#dashboard').replace('#', '');
+        if (cur === tab) return render(tab);
+        skipHash = tab;
+        location.hash = tab;
+        render(tab);
+      };
+      U.toggleMobile = function () { document.getElementById('mobileMenu')?.classList.toggle('hidden'); };
+      U.logout = function () { A.setToken(null); A.setUser(null); location.href = '/login'; };
+
+      window.addEventListener('hashchange', () => {
+        const tab = (location.hash || '#dashboard').replace('#', '');
+        if (skipHash === tab) { skipHash = null; return; }
+        skipHash = null;
+        render(tab);
+      });
+      await loadAll();
+      render(active);
+      window.addEventListener('focus', async () => {
+        if (currentChatId) return;
+        const tab = (location.hash || '#dashboard').replace('#', '');
+        if (tab === 'bimbingan') { await loadAll(); render('bimbingan'); }
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,588 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Panel Admin — SiBing</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>body{font-family:'Plus Jakarta Sans',ui-sans-serif,system-ui,sans-serif}</style>
+</head>
+<body class="bg-gray-50">
+  <div id="app"></div>
+
+  <script src="/js/api.js"></script>
+  <script src="/js/ui.js"></script>
+  <script>
+    (async function () {
+      const A = SiAPI, U = SiUI;
+      const user = await A.initAuth('admin');
+      if (!user) return;
+      const active = (location.hash || '#dashboard').replace('#', '');
+      let stats = null, users = [], pembimbingAssign = [], config = null, topik = [], tahun = [], options = null, skripsiList = [];
+      let skrSearch = '', skrFilter = 'semua', skrPage = 1, usersPage = 1;
+
+      async function loadAll() {
+        const [rs, ru, rp, rc, rt, rtah, ro, rsk] = await Promise.all([
+          A.api('/admin/stats'), A.api('/admin/users'), A.api('/admin/pembimbing'),
+          A.api('/admin/config'), A.api('/admin/topik'), A.api('/admin/tahun-akademik'), A.api('/options'),
+          A.api('/skripsi'),
+        ]);
+        stats = rs.data; users = ru.data; pembimbingAssign = rp.data; config = rc.data; topik = rt.data; tahun = rtah.data; options = ro.data; skripsiList = rsk.data || [];
+      }
+
+      function render(tab) {
+        U.shell(user, tab);
+        const el = document.getElementById('content');
+        if (tab === 'dashboard') renderDashboard(el);
+        else if (tab === 'users') renderUsers(el);
+        else if (tab === 'skripsi') renderSkripsi(el);
+        else if (tab === 'pembimbing') renderPembimbing(el);
+        else renderConfig(el);
+      }
+
+      // ---------- RINGKASAN ----------
+      function renderDashboard(el) {
+        const byRole = (r) => (stats.users.perRole.find((x) => x.role === r) || {}).c || 0;
+        const cards = [
+          { label: 'Mahasiswa', value: byRole('mahasiswa'), color: 'bg-indigo-500' },
+          { label: 'Dosen', value: byRole('dosen'), color: 'bg-emerald-500' },
+          { label: 'Skripsi', value: stats.skripsi, color: 'bg-violet-500' },
+          { label: 'Bimbingan', value: stats.bimbingan.total, color: 'bg-amber-500' },
+        ];
+        const bimStatus = stats.bimbingan.byStatus.map((x) => `
+          <div class="flex items-center justify-between bg-gray-50 rounded-xl px-4 py-3">
+            <span class="text-sm font-medium text-gray-600 capitalize">${A.esc(x.status)}</span>
+            <span class="text-lg font-extrabold text-gray-900">${x.c}</span>
+          </div>`).join('') || '<p class="text-sm text-gray-400">Belum ada.</p>';
+
+        el.innerHTML = `
+          <h2 class="text-lg font-bold text-gray-900 mb-4">Ringkasan Sistem</h2>
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            ${cards.map((c) => `<div class="bg-white rounded-2xl border border-gray-100 p-5 shadow-sm">
+              <p class="text-2xl font-extrabold text-gray-900">${c.value}</p>
+              <div class="flex items-center gap-2 mt-1">
+                <span class="w-2 h-2 rounded-full ${c.color}"></span>
+                <p class="text-xs text-gray-500 font-medium">${c.label}</p>
+              </div>
+            </div>`).join('')}
+          </div>
+          <div class="mt-6 bg-white rounded-2xl border border-gray-100 shadow-sm p-5">
+            <h3 class="font-bold text-gray-900 mb-3">Status Bimbingan</h3>
+            <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">${bimStatus}</div>
+          </div>
+          <div class="mt-6 bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+            <div class="px-5 py-4 border-b border-gray-100">
+              <h3 class="font-bold text-gray-900">Aktivitas Bimbingan Terbaru</h3>
+            </div>
+            ${stats.recentBimbingan.length === 0 ? U.emptyState('', 'Belum ada aktivitas.') : `
+            <div class="divide-y divide-gray-50">
+              ${stats.recentBimbingan.map((b) => `
+                <div class="px-5 py-3.5 flex items-center justify-between gap-3">
+                  <div class="min-w-0">
+                    <p class="text-sm font-semibold text-gray-900 truncate">${A.esc(b.subjek)}</p>
+                    <p class="text-xs text-gray-500 truncate">${A.esc(b.mahasiswa_name)} → ${A.esc(b.dosen_name)} · ${A.esc(b.judul)}</p>
+                  </div>
+                  <span class="shrink-0">${A.badge(b.status)}</span>
+                </div>`).join('')}
+            </div>`}
+          </div>`;
+      }
+
+      // ---------- PENGGUNA ----------
+      function renderUsers(el) {
+        const filter = (role) => users.filter((u) => !role || u.role === role);
+        el.innerHTML = `
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
+            <div>
+              <h2 class="text-lg font-bold text-gray-900">Kelola Pengguna</h2>
+              <p class="text-sm text-gray-500 mt-0.5">Tambah, ubah, reset password, atau nonaktifkan akun.</p>
+            </div>
+            <button onclick="SiUI.openUserForm()" class="inline-flex items-center justify-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl px-4 py-2.5 text-sm"><span class="text-lg leading-none">+</span> Tambah Pengguna</button>
+          </div>
+          <div class="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+            <div class="p-4 flex flex-col sm:flex-row gap-3 border-b border-gray-100">
+              <div class="flex gap-1.5 flex-wrap" id="roleFilters">
+                ${['semua', 'mahasiswa', 'dosen', 'admin'].map((r, i) => `<button data-rf="${r}" class="rf-btn ${i === 0 ? 'bg-indigo-600 text-white' : 'bg-gray-200 text-gray-600'} px-3 py-1.5 rounded-lg text-xs font-semibold">${r[0].toUpperCase() + r.slice(1)}</button>`).join('')}
+              </div>
+              <input id="qUser" placeholder="Cari nama / email / NIM..." class="flex-1 text-sm rounded-xl border border-gray-200 px-4 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+            </div>
+            <div id="userTable" class="p-4"></div>
+          </div>`;
+        let currentFilter = '';
+        const apply = () => {
+          const q = (document.getElementById('qUser').value || '').toLowerCase();
+          let list = filter(currentFilter).filter((u) => !q || (u.name + ' ' + u.email + ' ' + (u.nim_nip || '')).toLowerCase().includes(q));
+          const per = 8;
+          const pages = Math.max(1, Math.ceil(list.length / per));
+          if (usersPage > pages) usersPage = pages;
+          const slice = list.slice((usersPage - 1) * per, usersPage * per);
+          document.getElementById('userTable').innerHTML = slice.length === 0 ? U.emptyState('', 'Tidak ada pengguna.') : `
+            <div class="overflow-x-auto">
+              <table class="w-full text-sm">
+                <thead><tr class="text-left text-xs text-gray-400 uppercase">
+                  <th class="pb-3">Nama</th><th class="pb-3">Email</th><th class="pb-3">Peran</th><th class="pb-3">NIM/NIP</th><th class="pb-3">Status</th><th class="pb-3"></th>
+                </tr></thead>
+                <tbody class="divide-y divide-gray-50">${slice.map((u) => `
+                  <tr>
+                    <td class="py-3 font-semibold text-gray-900">${A.esc(u.name)}</td>
+                    <td class="py-3 text-gray-500">${A.esc(u.email)}</td>
+                    <td class="py-3">${A.ROLE_LABEL[u.role]}</td>
+                    <td class="py-3 text-gray-500">${A.esc(u.nim_nip || '-')}</td>
+                    <td class="py-3">${u.status === 'aktif' ? '<span class="text-emerald-600 text-xs font-semibold bg-emerald-50 rounded-full px-2 py-0.5">Aktif</span>' : '<span class="text-red-600 text-xs font-semibold bg-red-50 rounded-full px-2 py-0.5">Nonaktif</span>'}</td>
+                    <td class="py-3 text-right whitespace-nowrap">
+                      <button onclick="SiUI.openUserForm(${u.id})" class="text-xs font-semibold text-indigo-600 hover:underline">Ubah</button>
+                      <button onclick="SiUI.toggleUserStatus(${u.id}, ${u.status === 'aktif'})" class="ml-3 text-xs font-semibold ${u.status === 'aktif' ? 'text-orange-600' : 'text-emerald-600'} hover:underline">${u.status === 'aktif' ? 'Nonaktifkan' : 'Aktifkan'}</button>
+                    </td>
+                  </tr>`).join('')}</tbody>
+              </table>
+              ${U.pagerBar('adminUsers', usersPage, list.length, per)}
+            </div>`;
+          U.registerPager('adminUsers', (p) => { usersPage = p; apply(); });
+        };
+        document.getElementById('roleFilters').addEventListener('click', (e) => {
+          const b = e.target.closest('.rf-btn'); if (!b) return;
+          currentFilter = b.dataset.rf === 'semua' ? '' : b.dataset.rf;
+          usersPage = 1;
+          document.querySelectorAll('.rf-btn').forEach((x) => { x.classList.remove('bg-indigo-600', 'text-white'); x.classList.add('bg-gray-200', 'text-gray-600'); });
+          b.classList.add('bg-indigo-600', 'text-white'); b.classList.remove('bg-gray-200', 'text-gray-600');
+          apply();
+        });
+        document.getElementById('qUser').addEventListener('input', () => { usersPage = 1; apply(); });
+        apply();
+      }
+
+      U.openUserForm = async function (id) {
+        let editing = null;
+        if (id) { editing = users.find((u) => u.id === id); }
+        const roleOpts = ['mahasiswa', 'dosen', 'admin'].map((r) => `<option value="${r}" ${editing && editing.role === r ? 'selected' : ''}>${A.ROLE_LABEL[r]}</option>`).join('');
+        const wrap = U.openModal({
+          title: editing ? 'Ubah Pengguna' : 'Tambah Pengguna',
+          body: `<form id="userForm" class="space-y-4">
+            <div><label class="block text-sm font-medium text-gray-700 mb-1">Nama Lengkap</label>
+              <input name="name" required value="${A.esc(editing?.name || '')}" class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm" /></div>
+            <div><label class="block text-sm font-medium text-gray-700 mb-1">Email</label>
+              <input name="email" type="email" required value="${A.esc(editing?.email || '')}" class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm" /></div>
+            <div class="grid grid-cols-2 gap-3">
+              <div><label class="block text-sm font-medium text-gray-700 mb-1">NIM / NIP</label>
+                <input name="nim_nip" value="${A.esc(editing?.nim_nip || '')}" class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm" /></div>
+              <div><label class="block text-sm font-medium text-gray-700 mb-1">Prodi</label>
+                <input name="prodi" value="${A.esc(editing?.prodi || '')}" class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm" /></div>
+            </div>
+            <div class="grid grid-cols-2 gap-3">
+              <div><label class="block text-sm font-medium text-gray-700 mb-1">Peran</label>
+                <select name="role" class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm">${roleOpts}</select></div>
+              <div><label class="block text-sm font-medium text-gray-700 mb-1">${editing ? 'Password (kosongkan utk tetap)' : 'Password'}</label>
+                <input name="password" type="password" ${editing ? '' : 'required'} minlength="8" class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm" /></div>
+            </div>
+            <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl px-4 py-3 text-sm">${editing ? 'Simpan Perubahan' : 'Buat'}</button>
+          </form>`,
+        });
+        wrap.querySelector('#userForm').addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const btn = e.target.querySelector('button[type=submit]');
+          btn.disabled = true;
+          const body = {
+            name: e.target.name.value.trim(), email: e.target.email.value.trim(),
+            role: e.target.role.value, nim_nip: e.target.nim_nip.value.trim(), prodi: e.target.prodi.value.trim(),
+          };
+          if (e.target.password.value) body.password = e.target.password.value;
+          try {
+            if (editing) await A.api('/admin/users/' + editing.id, { method: 'PUT', body });
+            else await A.api('/admin/users', { method: 'POST', body });
+            U.toast('Pengguna disimpan.', 'success');
+            wrap.remove(); await loadAll(); render('users');
+          } catch (err) { U.toast(err.message, 'error'); btn.disabled = false; }
+        });
+      };
+
+      U.toggleUserStatus = async function (id, isActive) {
+        const next = isActive ? 'nonaktif' : 'aktif';
+        if (!await U.confirmDialog({ title: `Nonaktifkan/Aktifkan?`, message: `Ubah status akun menjadi ${next === 'aktif' ? 'aktif' : 'nonaktif'}?`, okText: 'Ya' })) return;
+        try {
+          await A.api('/admin/users/' + id, { method: 'PUT', body: { status: next } });
+          U.toast('Status diperbarui.', 'success');
+          await loadAll(); render('users');
+        } catch (err) { U.toast(err.message, 'error'); }
+      };
+
+      // ---------- SKRIPSI ----------
+      const SKRIPSI_FILTERS = ['semua', 'draft', 'dikirim', 'dalam_review', 'direvisi', 'disetujui', 'ditolak'];
+      function renderSkripsi(el) {
+        const stBtns = SKRIPSI_FILTERS.map((f) => `
+          <button data-st="${f}" onclick="SiUI.adminFilterSkripsi('${f}')" class="st-btn px-3 py-1.5 rounded-lg text-xs font-semibold transition bg-gray-200 text-gray-600">${f === 'semua' ? 'Semua' : f[0].toUpperCase() + f.slice(1).replace('_', ' ')}</button>`).join('');
+        el.innerHTML = `
+          <div class="flex items-center justify-between gap-3 mb-6">
+            <div>
+              <h2 class="text-lg font-bold text-gray-900">Skripsi Mahasiswa</h2>
+              <p class="text-sm text-gray-500 mt-0.5">Pantau semua skripsi, status bimbingan, dan skor analisis AI.</p>
+            </div>
+          </div>
+          <div class="bg-white rounded-2xl border border-gray-100 shadow-sm p-4 mb-4">
+            <input id="skrSearch" value="${A.esc(skrSearch)}" oninput="SiUI.adminSetSkripsiSearch(this.value)" placeholder="Cari judul, mahasiswa, atau NIM..." class="w-full text-sm rounded-xl border border-gray-200 px-4 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+            <div class="flex flex-wrap gap-1.5 mt-3" id="skrFilters">${stBtns}</div>
+          </div>
+          <div class="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+            <div id="skrList" class="p-4"></div>
+          </div>
+          <div id="skrPager"></div>`;
+        adminSkripsiList();
+        U.adminFilterSkripsi(skrFilter);
+      }
+
+      function adminSkripsiList() {
+        const el = document.getElementById('skrList');
+        const pg = document.getElementById('skrPager');
+        if (!el) return;
+        const q = skrSearch.toLowerCase();
+        let list = skripsiList;
+        if (skrFilter !== 'semua') list = list.filter((s) => s.status === skrFilter);
+        if (q) list = list.filter((s) => (s.judul + ' ' + (s.mahasiswa_name || '') + ' ' + (s.nim || '')).toLowerCase().includes(q));
+        const per = 8;
+        const pages = Math.max(1, Math.ceil(list.length / per));
+        if (skrPage > pages) skrPage = pages;
+        const slice = list.slice((skrPage - 1) * per, skrPage * per);
+        if (slice.length === 0) { el.innerHTML = U.emptyState('', 'Tidak ada skripsi yang cocok.'); pg.innerHTML = ''; return; }
+        el.innerHTML = `
+          <div class="overflow-x-auto">
+            <table class="w-full text-sm">
+              <thead><tr class="text-left text-xs text-gray-400 uppercase">
+                <th class="pb-3">Mahasiswa</th><th class="pb-3">Judul</th><th class="pb-3">Status</th><th class="pb-3">Naskah</th><th class="pb-3">Skor AI</th><th class="pb-3">Diperbarui</th>
+              </tr></thead>
+              <tbody class="divide-y divide-gray-50">${slice.map((s) => `
+                <tr>
+                  <td class="py-3 pr-3">
+                    <p class="font-semibold text-gray-900">${A.esc(s.mahasiswa_name)}</p>
+                    <p class="text-xs text-gray-400">${A.esc(s.nim || '-')}</p>
+                  </td>
+                  <td class="py-3 pr-3 max-w-xs"><p class="text-gray-700 truncate" title="${A.esc(s.judul)}">${A.esc(s.judul)}</p></td>
+                  <td class="py-3 pr-3">${A.badge(s.status)}</td>
+                  <td class="py-3 pr-3 text-gray-500">${s.jml_naskah} naskah</td>
+                  <td class="py-3 pr-3">${s.nilai_ai ? `<span class="font-extrabold ${A.scoreColor(s.nilai_ai)}">${s.nilai_ai}</span>` : '<span class="text-xs text-gray-400">—</span>'}</td>
+                  <td class="py-3 text-xs text-gray-400 whitespace-nowrap">${A.fmtDate(s.updated_at)}</td>
+                </tr>`).join('')}</tbody>
+            </table>
+            ${U.pagerBar('adminSkripsi', skrPage, list.length, per)}
+          </div>`;
+        U.registerPager('adminSkripsi', (p) => { skrPage = p; adminSkripsiList(); });
+      }
+
+      U.adminSetSkripsiSearch = function (v) { skrSearch = v; skrPage = 1; adminSkripsiList(); };
+      U.adminFilterSkripsi = function (f) {
+        skrFilter = f; skrPage = 1;
+        document.querySelectorAll('.st-btn').forEach((b) => {
+          const on = b.dataset.st === f;
+          b.classList.toggle('bg-indigo-600', on); b.classList.toggle('text-white', on);
+          b.classList.toggle('bg-gray-200', !on); b.classList.toggle('text-gray-600', !on);
+        });
+        adminSkripsiList();
+      };
+
+      // ---------- PENUGASAN PEMBIMBING ----------
+      function renderPembimbing(el) {
+        const skripsi = users;
+        el.innerHTML = `
+          <h2 class="text-lg font-bold text-gray-900 mb-1">Penugasan Pembimbing</h2>
+          <p class="text-sm text-gray-500 mb-4">Atur dosen pembimbing untuk setiap skripsi mahasiswa.</p>
+          <button onclick="SiUI.openAssignForm()" class="mb-5 inline-flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl px-4 py-2.5 text-sm"><span class="text-lg leading-none">+</span> Tugaskan Pembimbing</button>
+          <div class="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+            ${pembimbingAssign.length === 0 ? U.emptyState('', 'Belum ada penugasan.') : `
+            <div class="divide-y divide-gray-50">
+              ${pembimbingAssign.map((p) => `
+                <div class="px-5 py-3.5 flex items-center justify-between gap-3">
+                  <div class="min-w-0 flex-1">
+                    <p class="text-sm font-semibold text-gray-900 truncate">Pembimbing ${p.ke} · ${A.esc(p.mahasiswa_name)}</p>
+                    <p class="text-xs text-gray-500 truncate">${A.esc(p.judul)}</p>
+                  </div>
+                  <div class="flex items-center gap-3 shrink-0">
+                    <span class="text-xs text-gray-600 bg-gray-50 border border-gray-100 rounded-full px-3 py-1">${A.esc(p.dosen_name)}</span>
+                    <button onclick="SiUI.removeAssign(${p.id})" class="text-xs font-semibold text-red-600 hover:underline">Hapus</button>
+                  </div>
+                </div>`).join('')}
+            </div>`}
+          </div>`;
+      }
+
+      U.openAssignForm = async function () {
+        let listSkripsi = [], listDosen = [];
+        try {
+          const [rs, ro] = await Promise.all([A.api('/skripsi'), A.api('/options')]);
+          listSkripsi = rs.data; listDosen = ro.data.dosen;
+        } catch (err) { U.toast(err.message, 'error'); return; }
+        const wrap = U.openModal({
+          title: 'Tugaskan Pembimbing',
+          body: `<form id="assignForm" class="space-y-4">
+            <div><label class="block text-sm font-medium text-gray-700 mb-1">Skripsi</label>
+              <div>
+                <input type="text" id="skripsi-search" data-target="#skripsi_id" placeholder="Ketik nama mahasiswa untuk mencari..." autocomplete="off"
+                  class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm" />
+                <input type="hidden" name="skripsi_id" id="skripsi_id" />
+              </div></div>
+            <div><label class="block text-sm font-medium text-gray-700 mb-1">Dosen Pembimbing</label>
+              <div>
+                <input type="text" id="dosen-search" data-target="#dosen_id" placeholder="Ketik nama dosen untuk mencari..." autocomplete="off"
+                  class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm" />
+                <input type="hidden" name="dosen_id" id="dosen_id" />
+                <p class="text-xs text-gray-400 mt-1">Ketik nama dosen, lalu pilih dari daftar.</p>
+              </div></div>
+            <div><label class="block text-sm font-medium text-gray-700 mb-1">Pembimbing ke-</label>
+              <input type="number" name="ke" min="1" value="1" class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm" /></div>
+            <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl px-4 py-3 text-sm">Simpan</button>
+          </form>`,
+        });
+        if (listSkripsi.length) {
+          U.searchSelect('#skripsi-search', listSkripsi.map((s) => ({ value: s.id, label: s.mahasiswa_name, sub: s.nim })));
+        }
+        if (listDosen.length) {
+          U.searchSelect('#dosen-search', listDosen.map((d) => ({ value: d.id, label: d.name, sub: d.nip || '' })));
+        }
+        wrap.querySelector('#assignForm').addEventListener('submit', async (e) => {
+          e.preventDefault();
+          if (!e.target.skripsi_id.value) { U.toast('Pilih skripsi mahasiswa dari daftar terlebih dahulu.', 'warning'); return; }
+          if (!e.target.dosen_id.value) { U.toast('Pilih dosen pembimbing dari daftar terlebih dahulu.', 'warning'); return; }
+          try {
+            await A.api('/admin/pembimbing', { method: 'POST', body: {
+              skripsi_id: Number(e.target.skripsi_id.value), dosen_id: Number(e.target.dosen_id.value), ke: Number(e.target.ke.value) || 1,
+            }});
+            U.toast('Pembimbing ditugaskan.', 'success');
+            wrap.remove(); await loadAll(); render('pembimbing');
+          } catch (err) { U.toast(err.message, 'error'); }
+        });
+      };
+
+      U.removeAssign = async function (id) {
+        if (!await U.confirmDialog({ title: 'Hapus penugasan?', message: 'Mahasiswa tidak akan lagi melihat dosen ini sebagai pembimbing.', okText: 'Hapus' })) return;
+        try { await A.api('/admin/pembimbing/' + id, { method: 'DELETE' }); U.toast('Penugasan dihapus.', 'success'); await loadAll(); render('pembimbing'); }
+        catch (err) { U.toast(err.message, 'error'); }
+      };
+
+      // ---------- KONFIGURASI ----------
+      function renderConfig(el) {
+        el.innerHTML = `
+          <h2 class="text-lg font-bold text-gray-900 mb-1">Konfigurasi Sistem & API AI</h2>
+          <p class="text-sm text-gray-500 mb-6">Pengaturan umum, tahun akademik, topik, dan integrasi API kecerdasan buatan.</p>
+
+          <div class="grid grid-cols-1 xl:grid-cols-2 gap-5">
+            <div class="bg-white rounded-2xl border border-gray-100 shadow-sm p-5 space-y-4">
+              <h3 class="font-bold text-gray-900">Pengaturan Umum</h3>
+              <div>
+                <label class="block text-sm font-medium text-gray-700 mb-1">Nama Sistem</label>
+                <input id="cfg_site_name" value="${A.esc(config.site_name || '')}" class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm" />
+              </div>
+              <div>
+                <label class="block text-sm font-medium text-gray-700 mb-1">Tahun Akademik (aktif)</label>
+                <select id="cfg_tahun" class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm">
+                  ${tahun.map((t) => `<option value="${A.esc(t.nama)}" ${config.tahun_akademik === t.nama ? 'selected' : ''}>${A.esc(t.nama)}${t.aktif ? ' (aktif)' : ''}</option>`).join('')}
+                </select>
+              </div>
+              <div>
+                <label class="block text-sm font-medium text-gray-700 mb-1">Batas Waktu Analisis (detik)</label>
+                <input id="cfg_max_sec" type="number" value="${A.esc(config.max_analysis_sec || '20')}" class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm" />
+              </div>
+              <button onclick="SiUI.saveGeneralConfig()" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl px-4 py-2.5 text-sm">Simpan Pengaturan</button>
+            </div>
+
+            <div class="bg-white rounded-2xl border border-gray-100 shadow-sm p-5 space-y-4">
+              <h3 class="font-bold text-gray-900">Integrasi API AI</h3>
+              <div class="rounded-xl bg-indigo-50 border border-indigo-100 p-3 text-xs text-indigo-700">
+                Sistem memakai <b>analisis offline</b> secara default. Aktifkan Gemini, OpenAI/kompatibel (DeepSeek, Groq, dll), dan/atau LanguageTool untuk hasil yang lebih dalam.
+                Catatan: server publik LanguageTool belum mendukung Bahasa Indonesia — hasil ejaan Bahasa Indonesia tetap memakai mesin offline kecuali Anda menjalankan server LanguageTool privat dengan modul bahasa <b>id</b>.
+              </div>
+              <div class="flex items-center justify-between">
+                <label class="text-sm font-medium text-gray-700">LanguageTool (ejaan/tata bahasa)</label>
+                <input id="cfg_lt" type="checkbox" ${config.languagetool_enabled === '1' ? 'checked' : ''} class="w-5 h-5" />
+              </div>
+              <div>
+                <label class="block text-sm font-medium text-gray-700 mb-1">URL API LanguageTool</label>
+                <input id="cfg_lt_url" value="${A.esc(config.languagetool_api_url || '')}" class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm" />
+              </div>
+              <div>
+                <label class="block text-sm font-medium text-gray-700 mb-1">API Key LanguageTool (opsional)</label>
+                <input id="cfg_lt_key" type="password" value="${A.esc(config.languagetool_api_key || '')}" placeholder="Kosongkan bila memakai publik" class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm" />
+              </div>
+              <hr class="border-gray-100">
+              <div class="flex items-center justify-between">
+                <label class="text-sm font-medium text-gray-700">OpenAI / kompatibel (struktur & saran)</label>
+                <input id="cfg_oa" type="checkbox" ${config.openai_enabled === '1' ? 'checked' : ''} class="w-5 h-5" />
+              </div>
+              <div>
+                <label class="block text-sm font-medium text-gray-700 mb-1">URL API (base)</label>
+                <input id="cfg_oa_url" value="${A.esc(config.openai_base_url || 'https://api.openai.com/v1')}" class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm" />
+                <p class="text-xs text-gray-400 mt-1">OpenAI: <code>https://api.openai.com/v1</code> · DeepSeek: <code>https://api.deepseek.com</code> · Groq: <code>https://api.groq.com/openai/v1</code></p>
+              </div>
+              <div>
+                <label class="block text-sm font-medium text-gray-700 mb-1">API Key</label>
+                <input id="cfg_oa_key" type="password" value="${A.esc(config.openai_api_key || '')}" placeholder="sk-..." class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm" />
+              </div>
+              <div>
+                <label class="block text-sm font-medium text-gray-700 mb-1">Model</label>
+                <input id="cfg_oa_model" value="${A.esc(config.openai_model || 'gpt-4o-mini')}" class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm" />
+                <p class="text-xs text-gray-400 mt-1">OpenAI: <code>gpt-4o-mini</code> · DeepSeek: <code>deepseek-chat</code> · Groq: <code>llama-3.3-70b-versatile</code></p>
+              </div>
+              <hr class="border-gray-100">
+              <div class="flex items-center justify-between">
+                <label class="text-sm font-medium text-gray-700">Gemini (struktur & saran)</label>
+                <input id="cfg_gm" type="checkbox" ${config.gemini_enabled === '1' ? 'checked' : ''} class="w-5 h-5" />
+              </div>
+              <div>
+                <label class="block text-sm font-medium text-gray-700 mb-1">API Key Gemini</label>
+                <input id="cfg_gm_key" type="password" value="${A.esc(config.gemini_api_key || '')}" placeholder="AIzaSy..." class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm" />
+              </div>
+              <div>
+                <label class="block text-sm font-medium text-gray-700 mb-1">Model</label>
+                <select id="cfg_gm_model" class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm">
+                  <option value="gemini-flash-latest" ${config.gemini_model === 'gemini-flash-latest' ? 'selected' : ''}>gemini-flash-latest (rekomendasi, otomatis terbaru)</option>
+                  <option value="gemini-3.6-flash" ${config.gemini_model === 'gemini-3.6-flash' ? 'selected' : ''}>gemini-3.6-flash</option>
+                  <option value="gemini-3.5-flash" ${config.gemini_model === 'gemini-3.5-flash' ? 'selected' : ''}>gemini-3.5-flash</option>
+                  <option value="gemini-2.5-flash" ${config.gemini_model === 'gemini-2.5-flash' ? 'selected' : ''}>gemini-2.5-flash (akun lama)</option>
+                  <option value="gemini-1.5-flash" ${config.gemini_model === 'gemini-1.5-flash' ? 'selected' : ''}>gemini-1.5-flash (akun lama)</option>
+                </select>
+              </div>
+              <button onclick="SiUI.saveAIConfig()" class="w-full bg-violet-600 hover:bg-violet-700 text-white font-semibold rounded-xl px-4 py-2.5 text-sm">Simpan Integrasi AI</button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 xl:grid-cols-2 gap-5 mt-5">
+            <div class="bg-white rounded-2xl border border-gray-100 shadow-sm p-5">
+              <div class="flex items-center justify-between mb-4">
+                <h3 class="font-bold text-gray-900">Topik Skripsi</h3>
+                <button onclick="SiUI.openTopikForm()" class="text-sm font-semibold text-indigo-600 hover:underline">+ Tambah</button>
+              </div>
+              <div class="space-y-2">
+                ${topik.map((t) => `
+                  <div class="flex items-center justify-between gap-2 bg-gray-50 rounded-xl px-4 py-2.5">
+                    <div class="min-w-0">
+                      <p class="text-sm font-medium text-gray-800 truncate">${A.esc(t.nama)}</p>
+                      <p class="text-xs text-gray-400">${A.esc(t.prodi || '')} · ${t.jml_skripsi} skripsi · ${t.aktif ? 'aktif' : 'nonaktif'}</p>
+                    </div>
+                    <div class="flex gap-2 shrink-0">
+                      <button onclick="SiUI.openTopikForm(${t.id})" class="text-xs font-semibold text-indigo-600 hover:underline">Ubah</button>
+                      <button onclick="SiUI.deleteTopik(${t.id})" class="text-xs font-semibold text-red-600 hover:underline">Hapus</button>
+                    </div>
+                  </div>`).join('') || '<p class="text-sm text-gray-400">Belum ada topik.</p>'}
+              </div>
+            </div>
+
+            <div class="bg-white rounded-2xl border border-gray-100 shadow-sm p-5">
+              <div class="flex items-center justify-between mb-4">
+                <h3 class="font-bold text-gray-900">Tahun Akademik</h3>
+                <button onclick="SiUI.openTahunForm()" class="text-sm font-semibold text-indigo-600 hover:underline">+ Tambah</button>
+              </div>
+              <div class="space-y-2">
+                ${tahun.map((t) => `
+                  <div class="flex items-center justify-between gap-2 bg-gray-50 rounded-xl px-4 py-2.5">
+                    <p class="text-sm font-medium text-gray-800">${A.esc(t.nama)}</p>
+                    ${t.aktif ? '<span class="text-xs font-bold text-emerald-600 bg-emerald-100 rounded-full px-2 py-0.5">AKTIF</span>'
+                      : `<button onclick="SiUI.activateTahun(${t.id})" class="text-xs font-semibold text-indigo-600 hover:underline">Jadikan Aktif</button>`}
+                  </div>`).join('') || '<p class="text-sm text-gray-400">Belum ada.</p>'}
+              </div>
+            </div>
+          </div>`;
+      }
+
+      U.saveGeneralConfig = async function () {
+        try {
+          await A.api('/admin/config', { method: 'PUT', body: {
+            site_name: document.getElementById('cfg_site_name').value,
+            tahun_akademik: document.getElementById('cfg_tahun').value,
+            max_analysis_sec: document.getElementById('cfg_max_sec').value,
+          }});
+          U.toast('Pengaturan umum disimpan.', 'success');
+        } catch (err) { U.toast(err.message, 'error'); }
+      };
+
+      U.saveAIConfig = async function () {
+        try {
+          await A.api('/admin/config', { method: 'PUT', body: {
+            languagetool_enabled: document.getElementById('cfg_lt').checked ? '1' : '0',
+            languagetool_api_url: document.getElementById('cfg_lt_url').value,
+            languagetool_api_key: document.getElementById('cfg_lt_key').value,
+            openai_enabled: document.getElementById('cfg_oa').checked ? '1' : '0',
+            openai_api_key: document.getElementById('cfg_oa_key').value,
+            openai_model: document.getElementById('cfg_oa_model').value,
+            openai_base_url: document.getElementById('cfg_oa_url').value,
+            gemini_enabled: document.getElementById('cfg_gm').checked ? '1' : '0',
+            gemini_api_key: document.getElementById('cfg_gm_key').value,
+            gemini_model: document.getElementById('cfg_gm_model').value,
+          }});
+          U.toast('Integrasi AI disimpan.', 'success');
+        } catch (err) { U.toast(err.message, 'error'); }
+      };
+
+      U.openTopikForm = async function (id) {
+        const t = id ? topik.find((x) => x.id === id) : null;
+        const wrap = U.openModal({
+          title: t ? 'Ubah Topik' : 'Tambah Topik',
+          body: `<form id="topikForm" class="space-y-4">
+            <div><label class="block text-sm font-medium text-gray-700 mb-1">Nama Topik</label>
+              <input name="nama" required value="${A.esc(t?.nama || '')}" class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm" /></div>
+            <div><label class="block text-sm font-medium text-gray-700 mb-1">Prodi</label>
+              <input name="prodi" value="${A.esc(t?.prodi || '')}" class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm" /></div>
+            ${t ? '<label class="flex items-center gap-2 text-sm text-gray-600"><input name="aktif" type="checkbox" ' + (t.aktif ? 'checked' : '') + ' class="w-4 h-4"/> Aktif</label>' : ''}
+            <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl px-4 py-3 text-sm">Simpan</button>
+          </form>`,
+        });
+        wrap.querySelector('#topikForm').addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const body = { nama: e.target.nama.value.trim(), prodi: e.target.prodi.value.trim() };
+          try {
+            if (t) {
+              body.aktif = e.target.aktif ? e.target.aktif.checked : t.aktif;
+              await A.api('/admin/topik/' + t.id, { method: 'PUT', body });
+            } else await A.api('/admin/topik', { method: 'POST', body });
+            U.toast('Topik disimpan.', 'success'); wrap.remove(); await loadAll(); render('config');
+          } catch (err) { U.toast(err.message, 'error'); }
+        });
+      };
+
+      U.deleteTopik = async function (id) {
+        if (!await U.confirmDialog({ title: 'Hapus Topik?', message: 'Topik akan dihapus dari daftar.', okText: 'Hapus' })) return;
+        try { await A.api('/admin/topik/' + id, { method: 'DELETE' }); U.toast('Topik dihapus.', 'success'); await loadAll(); render('config'); }
+        catch (err) { U.toast(err.message, 'error'); }
+      };
+
+      U.openTahunForm = function () {
+        const wrap = U.openModal({
+          title: 'Tambah Tahun Akademik',
+          body: `<form id="tahunForm" class="space-y-4">
+            <div><label class="block text-sm font-medium text-gray-700 mb-1">Nama</label>
+              <input name="nama" required placeholder="2026/2027" class="w-full rounded-xl border border-gray-200 px-4 py-2.5 text-sm" /></div>
+            <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl px-4 py-3 text-sm">Simpan</button>
+          </form>`,
+        });
+        wrap.querySelector('#tahunForm').addEventListener('submit', async (e) => {
+          e.preventDefault();
+          try { await A.api('/admin/tahun-akademik', { method: 'POST', body: { nama: e.target.nama.value.trim() } }); U.toast('Tahun akademik ditambahkan.', 'success'); wrap.remove(); await loadAll(); render('config'); }
+          catch (err) { U.toast(err.message, 'error'); }
+        });
+      };
+
+      U.activateTahun = async function (id) {
+        try { await A.api(`/admin/tahun-akademik/${id}/aktif`, { method: 'POST' }); U.toast('Tahun akademik diaktifkan.', 'success'); await loadAll(); render('config'); }
+        catch (err) { U.toast(err.message, 'error'); }
+      };
+
+      let skipHash = null;
+      U.navigateTab = function (tab) {
+        const cur = (location.hash || '#dashboard').replace('#', '');
+        if (cur === tab) return render(tab);
+        skipHash = tab;
+        location.hash = tab;
+        render(tab);
+      };
+      U.toggleMobile = function () { document.getElementById('mobileMenu')?.classList.toggle('hidden'); };
+      U.logout = function () { A.setToken(null); A.setUser(null); location.href = '/login'; };
+
+      window.addEventListener('hashchange', () => {
+        const tab = (location.hash || '#dashboard').replace('#', '');
+        if (skipHash === tab) { skipHash = null; return; }
+        skipHash = null;
+        render(tab);
+      });
+      await loadAll();
+      render(active);
+    })();
+  </script>
+</body>
+</html>
