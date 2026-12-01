@@ -3,7 +3,7 @@
 Panduan praktis ini melengkapi `docs/skripsi/07-deployment.md` (spesifikasi).
 Ganti semua placeholder `<...>` dengan nilai akun Anda.
 
-Repo GitHub: `https://github.com/hilalalhm/Sistem-Bimbingan-Skripsi.git`
+Repo GitHub: `https://github.com/hilalalmh/Sistem-Bimbingan-Skripsi.git`
 
 ---
 
@@ -41,7 +41,7 @@ ssh <user-cpanel>@<hosting-ip-or-domain>
 
 ```bash
 cd ~
-git clone https://github.com/hilalalhm/Sistem-Bimbingan-Skripsi.git sibing
+git clone https://github.com/hilalalmh/Sistem-Bimbingan-Skripsi.git sibing
 cd ~/sibing
 git status --short --branch      # harus: ## main...origin/main
 ```
