@@ -50,15 +50,24 @@ git status --short --branch      # harus: ## main...origin/main
 
 ---
 
-## 3. Pasang dependensi
+## 3. Aktifkan environment Node & pasang dependensi
+
+Perintah `node`/`npm` **tidak otomatis ada di PATH SSH**. Ada dua cara:
+
+**Cara A (paling mudah):** cPanel → **Setup Node.js App** → klik pensil pada aplikasi → tombol **Run NPM Install**.
+
+**Cara B (SSH):** di halaman **Edit** aplikasi ada kotak perintah siap copy, bentuknya:
 
 ```bash
-node -v                          # pastikan ≥ 18
+source /home/<user-cpanel>/nodevenv/sibing/20/bin/activate && cd /home/<user-cpanel>/sibing
+which node && node -v            # harus /home/.../nodevenv/sibing/20/bin/node, versi >= 18
 npm install --omit=dev
 mkdir -p uploads && chmod 755 uploads
 ```
 
-Jangan commit/upload `node_modules/`, `.env`, `uploads/` — sudah ada di `.gitignore`.
+Angka `20` sesuaikan versi yang dipilih di panel. Prompt akan berubah jadi `(sibing:20)`. Kalau `which node` tetap kosong atau `/usr/bin/node`, activate belum berhasil — ulangi sebelum install.
+
+Jangan commit/upload `node_modules/`, `.env`, `uploads/` — sudah ada di `.gitignore`. Node.js Selector menyimpan paket di virtual environment dan membuat symlink `node_modules` di folder aplikasi.
 
 ---
 
@@ -107,36 +116,28 @@ Buka **Setup Node.js App / Node.js Selector → Create Application**:
 | Application root | `/home/<user-cpanel>/sibing` |
 | Application URL | `<domain>` (subdomain yang sudah dibuat) |
 | Application startup file | `server.js` |
-| Port / Application port | **8080** |
 
-> **Application root** harus path absolut hasil `cd ~/sibing && pwd`, mis. `/home/<user-cpanel>/sibing`.
-> Jangan isi `~/sibing`, path relatif, atau `/home/<user-cpanel>/public_html` (kecuali memang clone ke sana).
-> Pastikan `server.js` ada di folder tersebut: `ls ~/sibing/server.js`.
-> Field **Application URL** berisi domain/subdomain — berbeda dengan Application root.
+> **Application root**: ikuti format yang diterima panel — ada yang meminta path absolut hasil `cd ~/sibing && pwd`
+> (mis. `/home/<user-cpanel>/sibing`), ada yang meminta relatif terhadap home (mis. `sibing`).
+> Jangan pakai `~` atau `public_html`. Pastikan `ls ~/sibing/server.js` ada.
+> **Application URL** berisi domain/subdomain — berbeda dengan Application root.
 
-Klik **Create**, lalu **Restart/Start**. cPanel biasanya otomatis memasang reverse proxy domain → `127.0.0.1:8080`.
-
-**Fallback kalau domain masih 502/404** (minta bantuan support hosting dulu sebelum manual):
-
-```apache
-# .htaccess di docroot domain/subdomain (hanya jika proxy otomatis tidak berfungsi)
-RewriteEngine On
-RewriteRule ^(.*)$ http://127.0.0.1:8080/$1 [P,L]
-```
+Klik **Create**, lalu **Restart/Start**. Aplikasi dijalankan oleh **Phusion Passenger**: Apache yang menerima request dan Passenger yang mengatur proses. Nilai `PORT=8080` di `.env` tidak dipakai untuk routing publik — Passenger meng-override port saat `app.listen()` dipanggil, jadi **tidak perlu** reverse proxy/`.htaccess` manual.
 
 ---
 
 ## 6. Verifikasi
 
 ```bash
-curl -s http://127.0.0.1:8080/api/health
 curl -s https://<domain>/api/health
 # harapan: {"status":"ok","time":"..."}
 ```
 
-Lalu buka `https://<domain>/` di browser. Cek log aplikasi lewat panel **Node.js Selector → Logs** atau `~/logs/`.
+Jangan pakai `curl 127.0.0.1:8080` — dengan Passenger, port itu tidak dipakai untuk routing publik. Kalau belum ada domain, cek dari halaman **Node.js Selector → Logs**.
 
-Data awal (opsional): dengan DB kosong, jalankan sekali `ALLOW_SEED=1 npm start` atau isi lewat UI register. Akun demo ada di `README.md`.
+Lalu buka `https://<domain>/` di browser.
+
+Data awal (opsional): di produksi seed mati default. Tambahkan `ALLOW_SEED=1` ke `.env` untuk **satu kali restart** saat DB masih kosong, lalu hapus lagi baris itu dan restart. Akun demo ada di `README.md`.
 
 ---
 
@@ -147,20 +148,12 @@ Setiap kali ada perubahan baru di GitHub:
 ```bash
 cd ~/sibing
 git pull --ff-only origin main
+source /home/<user-cpanel>/nodevenv/sibing/20/bin/activate   # atau klik Run NPM Install di panel
 npm install --omit=dev
-# restart lewat tombol Restart di Node.js Selector, atau:
-# pm2 restart sibing   (jika memakai PM2)
 curl -s https://<domain>/api/health
 ```
 
-Alternatif PM2 (jika tersedia & diizinkan hosting):
-
-```bash
-npm install -g pm2
-pm2 start server.js --name sibing
-pm2 save
-pm2 startup        # jalankan perintah yang muncul agar auto-start saat reboot
-```
+Lalu klik **Restart** di halaman aplikasi Node.js Selector. Tidak perlu PM2 — Passenger sudah mengelola proses & auto-restart.
 
 ---
 
@@ -168,8 +161,8 @@ pm2 startup        # jalankan perintah yang muncul agar auto-start saat reboot
 
 | Gejala | Cek |
 | --- | --- |
-| `EADDRINUSE` | Port 8080 dipakai proses lain → ganti `PORT` di `.env` & di Node.js Selector |
-| 502 Bad Gateway | App belum jalan / port salah / startup file bukan `server.js` → Restart & cek log |
+| `node: command not found` | Belum `source .../nodevenv/.../bin/activate`, atau pakai tombol **Run NPM Install** di panel |
+| 503/502 | Startup file bukan `server.js`, `.env` belum ada, atau dependency belum terpasang → cek **Logs** & Restart |
 | DB connection refused | `DB_*` salah atau user belum di-grant ke DB di cPanel |
 | Upload gagal | `chmod 755 ~/sibing/uploads` dan pastikan folder bukan di dalam `public_html` yang bisa diakses publik |
 | `JWT_SECRET` error saat boot | Nilai < 32 karakter atau masih placeholder → generate ulang `openssl rand -hex 48` |
