@@ -1,6 +1,9 @@
 node_modules/
 .env
-uploads/
+# Abaikan semua isi folder uploads
+uploads/*
+# Kecuali file .gitkeep agar foldernya tetap terdeteksi Git
+!uploads/.gitkeep
 data/
 *.log
 .DS_Store
