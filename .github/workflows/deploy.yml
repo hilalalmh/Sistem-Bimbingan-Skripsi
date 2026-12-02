@@ -1,0 +1,43 @@
+name: Deploy SiBing to cPanel
+
+on:
+  push:
+    branches:
+      - production
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Transfer project files via SCP
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          port: ${{ secrets.SSH_PORT }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          source: "."
+          target: "~/sibing"
+          strip_components: 0
+          rm: false
+          exclude: ".git*,node_modules,.env"
+
+      - name: Write .env, Install Dependencies & Restart Passenger
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          port: ${{ secrets.SSH_PORT }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          script: |
+            cd ~/sibing
+            cat << 'ENVEOF' > .env
+            ${{ secrets.ENV_PRODUCTION }}
+            ENVEOF
+            source ~/nodevenv/sibing/20/bin/activate
+            npm install --omit=dev
+            mkdir -p tmp
+            touch tmp/restart.txt
