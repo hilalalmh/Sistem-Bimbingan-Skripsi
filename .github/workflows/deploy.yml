@@ -23,7 +23,6 @@ jobs:
           target: "~/sibing"
           strip_components: 0
           rm: false
-          exclude: ".git*,node_modules,.env"
 
       - name: Write .env, Install Dependencies & Restart Passenger
         uses: appleboy/ssh-action@v1.0.3
