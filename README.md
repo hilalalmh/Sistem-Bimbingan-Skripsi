@@ -132,3 +132,4 @@ GET  /api/options                      topik & dosen aktif untuk form UI
    JWT_SECRET=<openssl rand -hex 48>
    ```
 3. Mulai aplikasi: `node server.js` (jalankan terus-menerus via aplikasi Node.js di cPanel / PM2 bila tersedia), arahkan domain (mis. subdomain) lewat Rewrite untuk menjadikan `http://localhost:8080` sebagai backend.
+
