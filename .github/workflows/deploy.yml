@@ -5,38 +5,86 @@ on:
     branches:
       - production
 
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Transfer project files via SCP
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.SSH_HOST }}
-          username: ${{ secrets.SSH_USER }}
-          port: ${{ secrets.SSH_PORT }}
-          key: ${{ secrets.SSH_PRIVATE_KEY }}
-          source: "."
-          target: "~/sibing"
-          strip_components: 0
-          rm: false
-
-      - name: Write .env, Install Dependencies & Restart Passenger
+      - name: Preflight - test SSH connection
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.SSH_HOST }}
-          username: ${{ secrets.SSH_USER }}
           port: ${{ secrets.SSH_PORT }}
+          username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
+          fingerprint: ${{ secrets.SSH_FINGERPRINT }}
           script: |
-            cd ~/sibing
-            cat << 'ENVEOF' > .env
-            ${{ secrets.ENV_PRODUCTION }}
-            ENVEOF
+            whoami
+            test -d ~/sibing || { echo "Folder ~/sibing tidak ditemukan"; exit 1; }
+
+      - name: Build deploy package
+        env:
+          ENV_PRODUCTION: ${{ secrets.ENV_PRODUCTION }}
+        run: |
+          set -e
+          if [ -z "$ENV_PRODUCTION" ]; then
+            echo "ENV_PRODUCTION kosong. Deploy dibatalkan."
+            exit 1
+          fi
+          printf '%s\n' "$ENV_PRODUCTION" > .env
+          tar --exclude='./.git' --exclude='./.github' --exclude='./node_modules' --exclude='./tmp' --exclude='./uploads' -czf /tmp/deploy.tgz .
+          mv /tmp/deploy.tgz ./deploy.tgz
+
+      - name: Upload package via SCP
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          port: ${{ secrets.SSH_PORT }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          fingerprint: ${{ secrets.SSH_FINGERPRINT }}
+          source: "deploy.tgz"
+          target: "/home/jasanika/deploy_tmp"
+          overwrite: true
+
+      - name: Backup, extract, install, restart
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          port: ${{ secrets.SSH_PORT }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          fingerprint: ${{ secrets.SSH_FINGERPRINT }}
+          command_timeout: 15m
+          script: |
+            set -eo pipefail
+            APP=~/sibing
+            mkdir -p ~/backups
+            chmod 700 ~/backups
+            tar --exclude='./node_modules' --exclude='./uploads' --exclude='./.git' -czf ~/backups/sibing_$(date +%Y%m%d_%H%M%S).tgz -C "$APP" .
+            ls -1t ~/backups/sibing_*.tgz | tail -n +4 | xargs -r rm -f
+            tar -xzf ~/deploy_tmp/deploy.tgz -C "$APP"
+            rm -rf ~/deploy_tmp
+            cd "$APP"
             source ~/nodevenv/sibing/20/bin/activate
             npm install --omit=dev
             mkdir -p tmp
             touch tmp/restart.txt
+
+      - name: Health check
+        run: |
+          for i in 1 2 3 4 5 6; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' https://sibing.area.web.id/api/health || true)
+            echo "Percobaan $i: HTTP $code"
+            [ "$code" = "200" ] && exit 0
+            sleep 10
+          done
+          echo "Health check gagal. Cek Logs di cPanel dan pertimbangkan rollback dari ~/backups."
+          exit 1
